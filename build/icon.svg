@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbf5e6"/><stop offset="1" stop-color="#efe2c4"/></linearGradient></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <g transform="translate(144 126) scale(11.6)">
+  <g fill="#d29a35">
+    <rect x="17" y="11" width="7" height="24" rx="3.5"/>
+    <rect x="25" y="6" width="7" height="29" rx="3.5"/>
+    <rect x="33" y="8" width="7" height="27" rx="3.5"/>
+    <rect x="41" y="14" width="6.5" height="21" rx="3.25"/>
+    <rect x="12" y="24" width="8" height="20" rx="4" transform="rotate(-32 16 44)"/>
+    <rect x="17" y="26" width="30.5" height="21" rx="5"/>
+    <path d="M19 45.5h26.5l4 12.5a1.5 1.5 0 0 1-1.4 2H16.4a1.5 1.5 0 0 1-1.4-2z"/>
+  </g>
+  <g fill="none" stroke="#8a4a1f" stroke-width="1.4" stroke-linecap="round">
+    <path d="M18.6 20h3.8M26.6 17h3.8M34.6 18.5h3.8M42.5 22.5h3.5"/>
+    <path d="M18.8 47.6h26.9M17 54h30.5"/>
+  </g>
+  <g stroke="#8a4a1f" stroke-width="1">
+    <circle cx="20.5" cy="29.5" r="2.6" fill="#e8743b"/>
+    <circle cx="28.5" cy="29" r="2.6" fill="#6f8ef5"/>
+    <circle cx="36.5" cy="29" r="2.6" fill="#3fc494"/>
+    <circle cx="44.2" cy="29.8" r="2.6" fill="#d86fd6"/>
+    <path d="M32.2 33.6 36.6 39 32.2 44.4 27.8 39Z" fill="#fff3c4" stroke-linejoin="round"/>
+  </g>
+  </g>
+</svg>

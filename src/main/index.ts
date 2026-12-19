@@ -2,6 +2,12 @@ import { app, shell, BrowserWindow } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
+import { createApi, registerApi } from './api'
+import { RecentProjects } from './projects'
+
+// A test of the whole app names a data folder of its own, so that it never
+// touches the data of the user.
+if (process.env['AIVENGERS_DATA']) app.setPath('userData', process.env['AIVENGERS_DATA'])
 
 function createWindow(): void {
   // Create the browser window.
@@ -13,7 +19,7 @@ function createWindow(): void {
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: true
     }
   })
 
@@ -39,6 +45,10 @@ function createWindow(): void {
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(() => {
+  // In development the app runs inside Electron's own bundle, so the Dock
+  // would show Electron's icon. A packaged app takes its icon from its bundle.
+  if (is.dev && process.platform === 'darwin') app.dock?.setIcon(icon)
+
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
@@ -48,6 +58,9 @@ app.whenReady().then(() => {
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
+
+  const recent = new RecentProjects(join(app.getPath('userData'), 'projects.json'))
+  registerApi(createApi(recent))
 
   createWindow()
 

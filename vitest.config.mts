@@ -2,13 +2,30 @@ import { resolve } from 'path'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 
-// Tests of the interface: components run in jsdom, a browser simulated in Node.
+// Two kinds of tests: the main process runs in Node, the interface in jsdom,
+// a browser simulated in Node.
 export default defineConfig({
-  plugins: [react()],
-  resolve: { alias: { '@': resolve('src/renderer/src') } },
   test: {
-    environment: 'jsdom',
-    include: ['src/renderer/src/**/*.test.{ts,tsx}'],
-    setupFiles: ['src/renderer/src/test/setup.ts']
+    projects: [
+      {
+        test: {
+          name: 'main',
+          environment: 'node',
+          include: ['src/main/**/*.test.ts', 'src/shared/**/*.test.ts']
+        }
+      },
+      {
+        plugins: [react()],
+        resolve: {
+          alias: { '@': resolve('src/renderer/src'), '@shared': resolve('src/shared') }
+        },
+        test: {
+          name: 'renderer',
+          environment: 'jsdom',
+          include: ['src/renderer/src/**/*.test.{ts,tsx}'],
+          setupFiles: ['src/renderer/src/test/setup.ts']
+        }
+      }
+    ]
   }
 })
