@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { API_METHODS, channelOf, type Api } from '../shared/api'
+import { listFolder } from './folders'
 import type { RecentProjects } from './projects'
 
 /** The answers of the main process to the requests of the interface. */
@@ -21,7 +22,12 @@ export function createApi(recent: RecentProjects): Api {
     recentProjects: () => recent.list(),
     reopenProject: (path) => recent.reopen(path),
     renameProject: (path, name) => recent.rename(path, name),
-    removeProject: (path) => recent.remove(path)
+    removeProject: (path) => recent.remove(path),
+    async listFolder(project, path) {
+      // Only the folders of a project the user opened.
+      if (!(await recent.has(project))) throw new Error('This project is not in the list.')
+      return listFolder(project, path)
+    }
   }
 }
 

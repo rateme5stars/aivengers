@@ -14,6 +14,13 @@ window.matchMedia = vi.fn((query: string) => ({
   dispatchEvent: vi.fn()
 })) as unknown as typeof window.matchMedia
 
+// jsdom has no ResizeObserver either; Radix's ScrollArea watches its size with one.
+window.ResizeObserver = class {
+  observe = vi.fn()
+  unobserve = vi.fn()
+  disconnect = vi.fn()
+}
+
 // Each test starts from a fresh page.
 afterEach(() => {
   cleanup()

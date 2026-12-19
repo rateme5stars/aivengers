@@ -36,10 +36,14 @@ export class RecentProjects {
     return projectOf(entry)
   }
 
+  /** Whether a folder is in the list. */
+  async has(path: string): Promise<boolean> {
+    return (await this.read()).some((one) => one.path === path)
+  }
+
   /** Opens a project of the list again. Null for a path not in the list or a folder gone. */
   async reopen(path: string): Promise<Project | null> {
-    const listed = (await this.read()).some((one) => one.path === path)
-    if (!listed || !(await isFolder(path))) return null
+    if (!(await this.has(path)) || !(await isFolder(path))) return null
     return this.add(path)
   }
 

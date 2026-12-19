@@ -9,6 +9,14 @@ export interface Project {
   path: string
 }
 
+/** A file or a folder inside a project. */
+export interface FolderEntry {
+  name: string
+  /** From the project folder, with "/" between the names. */
+  path: string
+  dir: boolean
+}
+
 export interface Api {
   /** Asks the user for a folder and opens it. Null when the user cancels. */
   openProject(): Promise<Project | null>
@@ -20,6 +28,8 @@ export interface Api {
   renameProject(path: string, name: string): Promise<Project | null>
   /** Takes a project off the list; its folder is not touched. Returns the list left. */
   removeProject(path: string): Promise<Project[]>
+  /** The entries of a folder of an open project; the empty path is the project folder. */
+  listFolder(project: string, path: string): Promise<FolderEntry[]>
 }
 
 // Types vanish when the code is built, so the names are listed once more for
@@ -29,7 +39,8 @@ const METHODS: Record<keyof Api, true> = {
   recentProjects: true,
   reopenProject: true,
   renameProject: true,
-  removeProject: true
+  removeProject: true,
+  listFolder: true
 }
 
 export const API_METHODS = Object.keys(METHODS) as (keyof Api)[]
