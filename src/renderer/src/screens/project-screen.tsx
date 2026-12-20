@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 import { ArrowLeft, MessagesSquare } from 'lucide-react'
 import type { Project } from '@shared/api'
+import { AgentCards } from '@/components/agent-cards'
 import { ProjectFiles } from '@/components/project-files'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -105,6 +106,9 @@ export function ProjectScreen({
             </div>
           </CardContent>
         </Card>
+
+        {/* Mounted each time the form opens: the agents are looked for anew. */}
+        {setting && <AgentCards />}
       </form>
     </main>
   )

@@ -7,8 +7,16 @@ import { ProjectScreen } from './project-screen'
 const project = { name: 'my-site', path: '/work/my-site' }
 
 beforeEach(() => {
-  // The tree of the project's files reads an empty folder.
-  window.api = { listFolder: vi.fn().mockResolvedValue([]) } as unknown as Api
+  // The tree of the project's files reads an empty folder; the form finds one agent.
+  window.api = {
+    listFolder: vi.fn().mockResolvedValue([]),
+    agents: vi
+      .fn()
+      .mockResolvedValue([
+        { name: 'claude', title: 'Claude Code', binary: 'claude', available: true }
+      ]),
+    catalog: vi.fn(() => new Promise(() => {}))
+  } as unknown as Api
 })
 
 describe('ProjectScreen', () => {
@@ -32,6 +40,7 @@ describe('ProjectScreen', () => {
     expect(screen.getByRole('textbox', { name: 'What you want' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'New session' })).not.toBeInTheDocument()
     expect(screen.queryByText('The files of the project')).not.toBeInTheDocument()
+    expect(await screen.findByText('Claude Code')).toBeInTheDocument()
   })
 
   it('goes back to the project from the form, and keeps what was typed', async () => {

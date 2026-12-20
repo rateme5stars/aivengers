@@ -21,6 +21,12 @@ window.ResizeObserver = class {
   disconnect = vi.fn()
 }
 
+// Radix's Select scrolls to its chosen item and follows the pointer, which jsdom cannot do.
+Element.prototype.scrollIntoView = vi.fn()
+Element.prototype.hasPointerCapture = vi.fn(() => false)
+Element.prototype.setPointerCapture = vi.fn()
+Element.prototype.releasePointerCapture = vi.fn()
+
 // Each test starts from a fresh page.
 afterEach(() => {
   cleanup()

@@ -1,5 +1,7 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { API_METHODS, channelOf, type Api } from '../shared/api'
+import { listAgents } from './agents/agents'
+import { readCatalog } from './agents/catalog/catalog'
 import { listFolder } from './folders'
 import type { RecentProjects } from './projects'
 
@@ -27,7 +29,9 @@ export function createApi(recent: RecentProjects): Api {
       // Only the folders of a project the user opened.
       if (!(await recent.has(project))) throw new Error('This project is not in the list.')
       return listFolder(project, path)
-    }
+    },
+    agents: () => listAgents(),
+    catalog: (name) => readCatalog(name, { name: 'aivengers', version: app.getVersion() })
   }
 }
 
