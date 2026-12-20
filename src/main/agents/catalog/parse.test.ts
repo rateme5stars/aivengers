@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
-import { agyModels, agyModes, agyUsage } from './agy'
+import { agyModels, agyUsage } from './agy'
 import { claudeModels, claudeUsage } from './claude'
 import { codexConfigured, codexModels, codexModes, codexUsage, duration } from './codex'
 import { collect } from './collect'
@@ -376,13 +376,5 @@ describe('collect', () => {
       usage: { windows: [{ label: '5h', usedPercent: 1 }] },
       problems: { modes: 'no help' }
     })
-  })
-})
-
-describe('the modes of Antigravity', () => {
-  it('leaves out Auto inside the fence on macOS, where its own sandbox cannot start', () => {
-    const values = ['accept-edits', 'auto', 'plan']
-    expect(agyModes(values, false).map((mode) => mode.id)).toEqual(values)
-    expect(agyModes(values, true).map((mode) => mode.id)).toEqual(['accept-edits', 'plan'])
   })
 })

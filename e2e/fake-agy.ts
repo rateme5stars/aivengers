@@ -10,7 +10,8 @@ import { join } from 'node:path'
 // Its script, in a conversation (`agy acp`):
 // - the first message gets "Hello, I read your goal.";
 // - the first after the conversation is resumed gets "I go on with our conversation.";
-// - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed;
+// - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed:
+//   inside the app's fence the project is read-only, and it says the file was not made;
 // - one that says "slow" gets no answer until the turn is stopped;
 // - any other gets "I read your message.".
 
@@ -129,13 +130,18 @@ function acp(): void {
       if (outcome.outcome === 'cancelled') return
       if (outcome.optionId === 'allow-once') {
         update({ sessionUpdate: 'tool_call', ...call, status: 'in_progress' })
-        writeFileSync(join(process.cwd(), 'a.txt'), '')
+        let made = true
+        try {
+          writeFileSync(join(process.cwd(), 'a.txt'), '')
+        } catch {
+          made = false
+        }
         update({
           sessionUpdate: 'tool_call_update',
           toolCallId: call.toolCallId,
-          status: 'completed'
+          status: made ? 'completed' : 'failed'
         })
-        say('Allowed: ', 'I made a.txt.')
+        say('Allowed: ', made ? 'I made a.txt.' : 'the fence kept me from making a.txt.')
       } else {
         say('Refused: ', 'I made nothing.')
       }
@@ -165,6 +171,9 @@ function acp(): void {
       case 'session/new':
         id = `fake-${process.pid}`
         note(`new ${id}`)
+        for (const server of (params.mcpServers ?? []) as { name?: string; type?: string }[]) {
+          note(`mcp ${server.name} ${server.type}`)
+        }
         return reply({ sessionId: id, ...opened() })
       case 'session/resume':
         id = String(params.sessionId)

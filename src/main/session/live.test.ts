@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Session, SessionSnapshot } from '../../shared/api'
 import type { AgentRoad, Listener } from './agent'
-import { LiveSession, type Opener } from './live'
+import type { Fence } from '../fence/rules'
+import { fenceNote } from '../fence/explain'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { AppTools } from '../tools/server'
+import { fenceTools, LiveSession, told, type Opener } from './live'
 
 const SESSION: Session = {
   id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
@@ -364,5 +369,76 @@ describe('LiveSession', () => {
 
     expect(road.close).toHaveBeenCalledTimes(1)
     expect(() => session.say('Critic', 'Hi')).toThrow('The session is closed.')
+  })
+})
+
+describe('the note of the fence', () => {
+  const fence: Fence = {
+    project: '/Users/ann/shop',
+    readonly: true,
+    closed: [],
+    open: [],
+    roots: ['/Users'],
+    temp: [],
+    sockets: [],
+    keychain: false
+  }
+
+  it('tells the agent what the fence keeps it from, and why a write fails', () => {
+    const note = fenceNote(fence)
+    expect(note).toContain('The project is read-only for now')
+    expect(note).toContain('"Operation not permitted"')
+    expect(note).toContain('.env files and keys')
+    expect(fenceNote({ ...fence, readonly: false })).not.toContain('read-only')
+  })
+
+  it('goes with the first message only, before the words of the user', async () => {
+    const sent: string[] = []
+    const road: AgentRoad = {
+      send: async (text) => {
+        sent.push(text)
+        return ''
+      },
+      stop: vi.fn(async () => {}),
+      configure: vi.fn(async () => {}),
+      close: vi.fn()
+    }
+    const noted = told(road, 'A note.')
+    await noted.send('Build a shop.')
+    await noted.send('Go on.')
+    expect(sent).toEqual(["A note.\n\nThe user's message:\nBuild a shop.", 'Go on.'])
+    await noted.stop()
+    noted.close()
+    expect(road.stop).toHaveBeenCalled()
+    expect(road.close).toHaveBeenCalled()
+
+    // Without a note the words go as they are; what goes with the road closes with it.
+    const closing = vi.fn()
+    const plain = told(road, undefined, closing)
+    await plain.send('Build a shop.')
+    expect(sent.at(-1)).toBe('Build a shop.')
+    plain.close()
+    expect(closing).toHaveBeenCalled()
+  })
+
+  it('gives an agent inside the fence the rules of its own fence, for a path from the project too', async () => {
+    const tools = new AppTools()
+    const endpoint = await fenceTools(
+      { ...fence, closed: [{ path: '/Users/ann/shop/.env', dir: false }] },
+      tools
+    )
+    const client = new Client({ name: 'a-cli', version: '1' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url)))
+    const said = async (args: Record<string, string>): Promise<string> => {
+      const answer = await client.callTool({ name: 'rules', arguments: args })
+      return (answer.content as { text: string }[])[0].text
+    }
+    expect(await said({})).toContain('# The rules of AIvengers')
+    expect(await said({ path: '.env' })).toBe(
+      '/Users/ann/shop/.env: you can neither read nor write it. Closed: it holds secrets by its name.'
+    )
+    await client.close()
+    endpoint.close()
+    tools.close()
   })
 })

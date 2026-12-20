@@ -74,6 +74,8 @@ describe('openClaude', () => {
   it('starts Claude Code inside the fence, with its own sandbox off', async () => {
     const fence: Fence = {
       project: '/work/my-site',
+      readonly: true,
+      temp: [],
       closed: [],
       open: [],
       roots: ['/Users'],
@@ -101,6 +103,17 @@ describe('openClaude', () => {
     const free = fake(() => [])
     openClaude(LOCATED, SETTING, '/w', { query: free.query })
     expect(free.options().spawnClaudeCodeProcess).toBeUndefined()
+    expect(free.options().mcpServers).toBeUndefined()
+  })
+
+  it("gives Claude Code the app's tools, always in sight and used without asking", () => {
+    const claude = fake(() => [])
+    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc' }
+    openClaude(LOCATED, SETTING, '/w', { query: claude.query, tools })
+    expect(claude.options().mcpServers).toEqual({
+      aivengers: { type: 'http', url: tools.url, alwaysLoad: true }
+    })
+    expect(claude.options().allowedTools).toEqual(['mcp__aivengers__rules'])
   })
 
   it('leaves out what was not chosen, and keeps no conversation when told', () => {

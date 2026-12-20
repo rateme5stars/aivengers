@@ -68,16 +68,28 @@ test('the agents answer, ask permission, stop when told, and go on after a resta
     // Inside the app's fence, agy's own sandbox is off.
     if (process.platform === 'darwin') {
       expect(await agy.asked()).toContain('acp --settings {"enableTerminalSandbox":false}')
+      // Its first message tells it what the fence keeps it from, before the goal.
+      const notes = (await agy.asked()).filter(
+        (line) => line === 'prompt A note from AIvengers, the app you work in:'
+      )
+      expect(notes).toHaveLength(2)
+      // And it has the app's tools, where it can ask for the rules of its fence.
+      expect((await agy.asked()).filter((line) => line === 'mcp aivengers http')).toHaveLength(2)
     }
 
-    // 2. What an agent asks permission for waits for the user: allowed, it is done.
+    // 2. What an agent asks permission for waits for the user: allowed, it runs. Inside the
+    // app's fence the project is read-only while the app writes the plans: nothing is made.
     let log = await chat(page, 'Antigravity 1')
     await say(page, 'Antigravity 1', 'Ask my permission to make a file.')
     const asks = page.getByRole('alertdialog', { name: 'Antigravity 1 asks permission' })
     await expect(asks.getByLabel('The command')).toHaveText('touch a.txt')
     await asks.getByRole('button', { name: 'Allow' }).click()
-    await expect(log.getByText('Allowed: I made a.txt.')).toBeVisible()
-    expect(await exists(join(project, 'a.txt'))).toBe(true)
+    const fenced = process.platform === 'darwin'
+    const allowed = fenced
+      ? 'Allowed: the fence kept me from making a.txt.'
+      : 'Allowed: I made a.txt.'
+    await expect(log.getByText(allowed)).toBeVisible()
+    expect(await exists(join(project, 'a.txt'))).toBe(!fenced)
 
     // 3. Denied, it is not done.
     log = await chat(page, 'Antigravity 2')
@@ -107,11 +119,7 @@ test('the agents answer, ask permission, stop when told, and go on after a resta
     const kept = page.getByRole('list', { name: 'Sessions of this project' })
     await kept.getByRole('button', { name: 'Open' }).click()
     log = await chat(page, 'Antigravity 1')
-    for (const said of [
-      'Hello, I read your goal.',
-      'Allowed: I made a.txt.',
-      'You stopped this turn.'
-    ]) {
+    for (const said of ['Hello, I read your goal.', allowed, 'You stopped this turn.']) {
       await expect(log.getByText(said)).toBeVisible()
     }
 

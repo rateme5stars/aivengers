@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentSetting } from '../../shared/api'
+import { callsAppTool } from './acp'
 import { fakeRpc } from './fake-rpc'
 import type { Fence } from '../fence/rules'
 import { grokArgs, openGrok } from './grok'
@@ -45,6 +46,8 @@ describe('grokArgs', () => {
   it('keeps its own sandbox off and its agent its own inside the fence', () => {
     const fence: Fence = {
       project: '/w',
+      readonly: true,
+      temp: [],
       closed: [],
       open: [],
       roots: ['/Users'],
@@ -98,6 +101,17 @@ describe('openGrok', () => {
     expect(await agent.send('Give me a random number')).toBe(
       '**42**\n\nWant another? Say the word.'
     )
+  })
+
+  it("lets Grok call the app's tools without asking the user", () => {
+    const call = (tool: string): unknown => ({
+      kind: 'other',
+      title: tool,
+      rawInput: { variant: 'MCPTool', tool_name: tool, tool_input: { path: '.env' } }
+    })
+    expect(callsAppTool(call('aivengers__rules'), 'aivengers')).toBe(true)
+    expect(callsAppTool(call('other__rules'), 'aivengers')).toBe(false)
+    expect(callsAppTool({ kind: 'execute', rawInput: { command: 'ls' } }, 'aivengers')).toBe(false)
   })
 
   it('goes on with the conversation it is told', async () => {

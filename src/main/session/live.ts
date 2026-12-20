@@ -8,7 +8,11 @@ import type {
   SessionSnapshot
 } from '../../shared/api'
 import { AGENTS, locateAgents } from '../agents/agents'
-import { buildFence, NEEDS, sandboxTool } from '../fence/machine'
+import { posix } from 'path'
+import { fenceNote, fenceRules, pathRuleText } from '../fence/explain'
+import { buildFence, here, NEEDS, sandboxTool } from '../fence/machine'
+import type { Fence } from '../fence/rules'
+import { appTools, type AppTools, type ToolsEndpoint } from '../tools/server'
 import type { AgentRoad, Listener } from './agent'
 import { openAgy } from './agy'
 import { openClaude } from './claude'
@@ -30,27 +34,79 @@ export type Opener = (
 ) => Promise<AgentRoad>
 
 /**
+ * The road, whose first message carries `note` before the user's words when
+ * there is one, and whose `closing` goes with it when it closes.
+ */
+export function told(road: AgentRoad, note?: string, closing?: () => void): AgentRoad {
+  let first = note !== undefined
+  return {
+    send: (text) => {
+      const sent = first ? `${note}\n\nThe user's message:\n${text}` : text
+      first = false
+      return road.send(sent)
+    },
+    stop: () => road.stop(),
+    configure: (change) => road.configure(change),
+    close: () => {
+      road.close()
+      closing?.()
+    }
+  }
+}
+
+/** The app's tools for an agent inside `fence`: the rules of it. */
+export function fenceTools(fence: Fence, tools: AppTools = appTools): Promise<ToolsEndpoint> {
+  const real = here().real
+  return tools.endpoint({
+    rules: (path) =>
+      // A path the agent names is from the project, behind every link, as the system sees it.
+      path === undefined
+        ? fenceRules(fence)
+        : pathRuleText(fence, real(posix.resolve(fence.project, path)))
+  })
+}
+
+/**
  * The road to each CLI the app can reach. Where the system has a sandbox,
  * the CLI starts inside the fence of the project: `closedOf` gives the paths
- * the user closed, as they are when it starts.
+ * the user closed, as they are when it starts. A new conversation inside the
+ * fence starts with the note of the fence; one that goes on has it already.
  */
 export function roadOpener(closedOf: () => Promise<ClosedPath[]> = async () => []): Opener {
   return async (agent, cwd, listen, resume) => {
-    const located = (await locateAgents()).get(agent.brand)
-    if (located === undefined) {
-      const binary = AGENTS.find((one) => one.name === agent.brand)?.binary ?? agent.brand
-      throw new Error(`${agent.title}: the “${binary}” command is not installed.`)
-    }
-    const needs = NEEDS[agent.brand]
-    const fence =
-      needs === undefined || sandboxTool() === undefined
-        ? undefined
-        : buildFence(cwd, await closedOf(), needs, [located.file], located.env)
-    const ways = {
-      listen,
-      ...(resume === undefined ? {} : { resume }),
-      ...(fence === undefined ? {} : { fence })
-    }
+    const { road, fence, tools } = await openOne(agent, cwd, listen, closedOf, resume)
+    if (fence === undefined) return road
+    return told(road, resume === undefined ? fenceNote(fence) : undefined, tools?.close)
+  }
+}
+
+/** The road to the CLI of one agent, and the fence it runs in. */
+async function openOne(
+  agent: SessionAgent,
+  cwd: string,
+  listen: Listener,
+  closedOf: () => Promise<ClosedPath[]>,
+  resume?: string
+): Promise<{ road: AgentRoad; fence?: Fence; tools?: ToolsEndpoint }> {
+  const located = (await locateAgents()).get(agent.brand)
+  if (located === undefined) {
+    const binary = AGENTS.find((one) => one.name === agent.brand)?.binary ?? agent.brand
+    throw new Error(`${agent.title}: the “${binary}” command is not installed.`)
+  }
+  const needs = NEEDS[agent.brand]
+  const fence =
+    needs === undefined || sandboxTool() === undefined
+      ? undefined
+      : buildFence(cwd, await closedOf(), needs, [located.file], located.env)
+  // Inside the fence, the agent can ask the app for its rules.
+  const tools = fence === undefined ? undefined : await fenceTools(fence)
+  const ways = {
+    listen,
+    ...(resume === undefined ? {} : { resume }),
+    ...(fence === undefined ? {} : { fence }),
+    ...(tools === undefined ? {} : { tools: { name: tools.name, url: tools.url } })
+  }
+  const open = (): AgentRoad | Promise<AgentRoad> => {
     switch (agent.brand) {
       case 'claude':
         return openClaude(located, agent, cwd, ways)
@@ -63,6 +119,16 @@ export function roadOpener(closedOf: () => Promise<ClosedPath[]> = async () => [
       default:
         throw new Error(`The app cannot reach ${agent.title} agents yet.`)
     }
+  }
+  try {
+    return {
+      road: await open(),
+      ...(fence === undefined ? {} : { fence }),
+      ...(tools === undefined ? {} : { tools })
+    }
+  } catch (error) {
+    tools?.close()
+    throw error
   }
 }
 

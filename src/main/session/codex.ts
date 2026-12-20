@@ -3,7 +3,7 @@ import type { Located } from '../agents/agents'
 import { list, object, text } from '../agents/catalog/collect'
 import { JsonLines, type Rpc } from '../agents/json-lines'
 import type { Fence } from '../fence/rules'
-import type { AgentRoad, Listener } from './agent'
+import type { AgentRoad, AgentToolsServer, Listener } from './agent'
 
 // Codex is reached through its app server, `codex app-server`: JSON-RPC over
 // its standard input and output. A conversation is a thread; each message
@@ -38,8 +38,9 @@ export function codexFilesystem(fence: Fence): Record<string, string> {
 /**
  * The settings of a thread for a mode, inside the fence or not. Inside it,
  * the mode is extended with the fence; an empty mode is Codex's own default,
- * the workspace. Full access cannot be extended: the app's fence holds Codex
- * instead.
+ * the workspace. Its commands never reach the network, whatever the mode
+ * says: Codex reads the internet with its own tools, on its makers' servers.
+ * Full access cannot be extended: the app's fence holds Codex instead.
  */
 export function codexConfig(mode: string, fence?: Fence): Record<string, unknown> | undefined {
   if (fence === undefined || mode === FULL_ACCESS) {
@@ -48,7 +49,12 @@ export function codexConfig(mode: string, fence?: Fence): Record<string, unknown
   return {
     default_permissions: FENCE_PROFILE,
     permissions: {
-      [FENCE_PROFILE]: { extends: mode || ':workspace', filesystem: codexFilesystem(fence) }
+      [FENCE_PROFILE]: {
+        // While the agents change no file of the project, Codex only reads, whatever the mode.
+        extends: fence.readonly ? ':read-only' : mode || ':workspace',
+        filesystem: codexFilesystem(fence),
+        network: { enabled: false }
+      }
     }
   }
 }
@@ -108,6 +114,13 @@ export interface CodexWays {
   client?: { name: string; version: string }
   /** What the agent can reach on this machine; without it, what the user can. */
   fence?: Fence
+  /** The app's tools for the agent. */
+  tools?: AgentToolsServer
+}
+
+/** The app's tools, beside the user's own servers, over HTTP. */
+export function codexTools(tools: AgentToolsServer): Record<string, unknown> {
+  return { mcp_servers: { [tools.name]: { url: tools.url } } }
 }
 
 /** One turn that runs: what ends it. */
@@ -134,7 +147,8 @@ export async function openCodex(
     resume,
     listen = {},
     client = { name: 'aivengers', version: '1' },
-    fence
+    fence,
+    tools
   }: CodexWays = {}
 ): Promise<AgentRoad> {
   // With full access Codex runs its commands as they are, so the app's fence holds Codex itself;
@@ -200,7 +214,10 @@ export async function openCodex(
   try {
     await rpc.request('initialize', { clientInfo: client })
     rpc.notify('initialized')
-    const config = codexConfig(setting.mode, fence)
+    const config =
+      tools === undefined
+        ? codexConfig(setting.mode, fence)
+        : { ...codexConfig(setting.mode, fence), ...codexTools(tools) }
     const ownSandbox = fence !== undefined && setting.mode !== FULL_ACCESS
     const where = {
       cwd,

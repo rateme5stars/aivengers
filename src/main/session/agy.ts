@@ -1,4 +1,4 @@
-import type { AgentSetting } from '../../shared/api'
+import type { AgentChange, AgentSetting } from '../../shared/api'
 import type { Located } from '../agents/agents'
 import { list, object, text } from '../agents/catalog/collect'
 import { JsonLines, type Rpc } from '../agents/json-lines'
@@ -50,13 +50,23 @@ const AGY: AcpCli = {
   }
 }
 
-/** Why Antigravity's Auto mode does not run inside the fence on macOS. */
-export const AUTO_IN_FENCE =
-  "Antigravity's Auto mode runs each command in a sandbox of its own, which cannot start inside the app's fence on macOS. Choose another mode."
-
-/** Whether the Auto mode of Antigravity is refused: inside the fence, on macOS. */
-export const autoRefused = (fenced: boolean, platform = process.platform): boolean =>
+/**
+ * Whether the app runs the Auto mode of Antigravity itself: inside the fence,
+ * on macOS. There Antigravity's own Auto mode runs each command in a sandbox of
+ * its own, which cannot start inside the fence, and every command would fail.
+ * So Antigravity runs in accept-edits, and the app says Allow to each thing it
+ * asks, as its Auto mode would. The fence and the proxy still hold whatever it
+ * runs.
+ */
+export const autoByApp = (fenced: boolean, platform = process.platform): boolean =>
   fenced && platform === 'darwin'
+
+/** The mode Antigravity runs in when the app runs its Auto mode. */
+const ASKS_FOR_COMMANDS = 'accept-edits'
+
+/** The setting Antigravity is told when the app runs its Auto mode. */
+const forAgy = (change: AgentChange): AgentChange =>
+  change.mode === 'auto' ? { ...change, mode: ASKS_FOR_COMMANDS } : change
 
 /**
  * The arguments of `agy acp`. Inside the fence its own sandbox stays off: in
@@ -89,14 +99,16 @@ export async function openAgy(
   }: AgyWays = {}
 ): Promise<AgentRoad> {
   let cli = AGY
-  if (autoRefused(fence !== undefined)) {
-    if (setting.mode === 'auto') throw new Error(AUTO_IN_FENCE)
+  if (autoByApp(fence !== undefined)) {
+    /** The mode the user chose, which Antigravity may not be told. */
+    let mode = ''
     cli = {
       ...AGY,
       async apply(session, change, before) {
-        if (change.mode === 'auto') throw new Error(AUTO_IN_FENCE)
-        await AGY.apply(session, change, before)
-      }
+        await AGY.apply(session, forAgy(change), before && forAgy(before))
+        mode = change.mode
+      },
+      allows: () => mode === 'auto'
     }
   }
   return openAcp(connect(located, cwd, fence), cwd, cli, setting, ways)

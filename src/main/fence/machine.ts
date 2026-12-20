@@ -1,10 +1,11 @@
 import { execFileSync } from 'child_process'
-import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs'
 import { homedir } from 'os'
-import { delimiter, dirname, isAbsolute, join } from 'path'
+import { basename, delimiter, dirname, isAbsolute, join } from 'path'
 import type { ClosedPath } from '../../shared/api'
 import {
   fenced,
+  isSecret,
   personalRoots,
   toolFolders,
   within,
@@ -16,7 +17,11 @@ import {
 // The fence of rules.ts, with the facts of this machine: where the home
 // folder is, where a CLI keeps its files, and which sandbox the system has.
 
-/** A file or a folder that a CLI keeps in the home folder. */
+/**
+ * A file or a folder that a CLI keeps in the home folder. A folder it only
+ * reads inside one it writes holds its programs: no command changes them, to
+ * run later outside the fence.
+ */
 interface Own {
   /** From the home folder. */
   path: string
@@ -49,6 +54,8 @@ export const NEEDS: Record<string, Needs> = {
   claude: {
     own: [
       { path: '.claude', write: true },
+      // The program that Chrome starts for Claude in Chrome.
+      { path: '.claude/chrome', write: false },
       { path: '.claude.json', write: true, prefix: true },
       { path: '.config/anthropic', write: false }
     ],
@@ -59,6 +66,8 @@ export const NEEDS: Record<string, Needs> = {
   codex: {
     own: [
       { path: '.codex', write: true },
+      // The programs of its app server.
+      { path: '.codex/packages', write: false },
       { path: '.agents', write: false }
     ],
     moved: 'CODEX_HOME',
@@ -66,12 +75,22 @@ export const NEEDS: Record<string, Needs> = {
   },
   // https://antigravity.google/docs/settings: its settings in ~/.gemini; its login only in the keychain.
   agy: {
-    own: [{ path: '.gemini', write: true }],
+    own: [
+      { path: '.gemini', write: true },
+      { path: '.gemini/antigravity/bin', write: false },
+      { path: '.gemini/antigravity-cli/bin', write: false }
+    ],
     keychain: () => true
   },
   // Its settings, login, runtime and conversations, all in ~/.grok.
   grok: {
-    own: [{ path: '.grok', write: true }],
+    own: [
+      { path: '.grok', write: true },
+      // Its programs, its updates and the Node of its daemon.
+      { path: '.grok/bin', write: false },
+      { path: '.grok/downloads', write: false },
+      { path: '.grok/runtime', write: false }
+    ],
     keychain: () => false
   }
 }
@@ -86,6 +105,8 @@ export interface Machine {
   isFolder: (path: string) => boolean | undefined
   /** The words of a file; undefined when it cannot be read. */
   read: (file: string) => string | undefined
+  /** What a folder holds; empty when it cannot be read. */
+  list?: (folder: string) => { name: string; dir: boolean }[]
 }
 
 function real(path: string): string {
@@ -112,14 +133,67 @@ function read(file: string): string | undefined {
   }
 }
 
+function list(folder: string): { name: string; dir: boolean }[] {
+  try {
+    return readdirSync(folder, { withFileTypes: true }).map((one) => ({
+      name: one.name,
+      dir: one.isDirectory()
+    }))
+  } catch {
+    return []
+  }
+}
+
 /** This machine. */
 export const here = (): Machine => ({
   platform: process.platform,
   home: real(homedir()),
   real,
   isFolder,
-  read
+  read,
+  list
 })
+
+/** Folders that hold no secret of the user's own, and too much to search. */
+const NOT_SEARCHED = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.dart_tool',
+  '.gradle',
+  '.next',
+  'Pods',
+  'build',
+  'dist',
+  'target'
+])
+
+/**
+ * The files of the project that hold secrets by their name, found when the
+ * agent starts, up to `limit` entries searched. On macOS the fence closes them
+ * by their name, the day they are made too; on Linux, and to Codex's own
+ * sandbox, only the files found are closed.
+ */
+export function secretsIn(project: string, machine: Machine, limit = 20_000): string[] {
+  if (machine.list === undefined) return []
+  const found: string[] = []
+  const folders = [project]
+  let seen = 0
+  for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+    for (const one of machine.list(folder)) {
+      if (++seen > limit) return found
+      const path = join(folder, one.name)
+      if (one.dir) {
+        if (!NOT_SEARCHED.has(one.name)) folders.push(path)
+      } else if (isSecret(one.name)) found.push(path)
+    }
+  }
+  return found
+}
 
 /**
  * The fence of one agent of a CLI in its project. `programs` are what the app
@@ -160,7 +234,16 @@ export function buildFence(
     // The folder of the program: what it loads lies beside it.
     if (roots.some((one) => within(one, found))) add(dirname(found), false)
   }
-  for (const folder of toolFolders(env.PATH ?? '', home, roots)) add(folder, false)
+  // The folders of the other CLIs stay closed: one CLI never reads the login of another.
+  const others = Object.values(NEEDS)
+    .filter((one) => one !== needs)
+    .flatMap((one) => [
+      ...one.own.map((own) => machine.real(join(home, own.path))),
+      ...(one.moved !== undefined && isAbsolute(env[one.moved] ?? '')
+        ? [machine.real(env[one.moved] as string)]
+        : [])
+    ])
+  for (const folder of toolFolders(env.PATH ?? '', home, roots, others)) add(folder, false)
   open.delete(home)
 
   const closed: Closed[] = closedPaths
@@ -171,6 +254,10 @@ export function buildFence(
     })
     // A closed path that lies outside the project is no path of the project.
     .filter((one) => within(root, one.path) && one.path !== root)
+  // The files that hold secrets by their name, closed without the user ticking them.
+  for (const path of secretsIn(root, machine)) {
+    if (!closed.some((one) => within(one.path, path))) closed.push({ path, dir: false })
+  }
 
   const sockets: Closed[] = []
   const agent = env.SSH_AUTH_SOCK
@@ -181,12 +268,42 @@ export function buildFence(
   if (platform === 'linux' && !keychain && runtime !== undefined && isAbsolute(runtime)) {
     sockets.push({ path: machine.real(runtime), dir: true })
   }
+  // The sockets of Docker and Podman: through them a program starts a container that sees the
+  // whole disk, outside the fence. On macOS they lie in the home folder, which is closed already.
+  const host = env.DOCKER_HOST
+  const engines = [
+    '/var/run/docker.sock',
+    '/run/podman/podman.sock',
+    ...(runtime !== undefined && isAbsolute(runtime)
+      ? [join(runtime, 'docker.sock'), join(runtime, 'podman', 'podman.sock')]
+      : []),
+    ...(host?.startsWith('unix:///') ? [host.slice('unix://'.length)] : [])
+  ]
+  for (const engine of engines) {
+    const path = machine.real(engine)
+    if (sockets.some((one) => within(one.path, path))) continue
+    sockets.push({ path, dir: false })
+  }
+
+  // The temporary folders: the system's, and the user's own, with its caches beside on macOS.
+  const temp = new Set(
+    platform === 'darwin' ? ['/private/tmp', '/private/var/tmp'] : ['/tmp', '/var/tmp']
+  )
+  const tmpdir = env.TMPDIR
+  if (tmpdir !== undefined && isAbsolute(tmpdir)) {
+    const own = machine.real(tmpdir)
+    temp.add(own)
+    if (platform === 'darwin' && basename(own) === 'T') temp.add(join(dirname(own), 'C'))
+  }
 
   return {
     project: root,
+    // The app writes plans only: the agents change no file of the project.
+    readonly: true,
     closed,
     open: [...open.values()].filter((one) => !within(root, one.path)),
     roots,
+    temp: [...temp],
     sockets,
     keychain
   }

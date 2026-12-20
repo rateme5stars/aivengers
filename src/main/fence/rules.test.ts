@@ -3,10 +3,19 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { fenced, linuxArguments, macProfile, personalRoots, toolFolders, type Fence } from './rules'
+import {
+  fenced,
+  isSecret,
+  linuxArguments,
+  macProfile,
+  personalRoots,
+  toolFolders,
+  type Fence
+} from './rules'
 
 const fence: Fence = {
   project: '/Users/ann/shop',
+  readonly: false,
   closed: [
     { path: '/Users/ann/shop/.env', dir: false },
     { path: '/Users/ann/shop/app/keys', dir: true }
@@ -17,6 +26,7 @@ const fence: Fence = {
     { path: '/Users/ann/.nvm', write: false }
   ],
   roots: ['/Users', '/Volumes'],
+  temp: ['/private/tmp'],
   sockets: [{ path: '/private/tmp/agent.sock', dir: false }],
   keychain: true
 }
@@ -30,9 +40,12 @@ describe('the rules of the fence', () => {
 
   it('closes the folders of people on macOS, except the project and what the CLI needs', () => {
     const lines = macProfile(fence).trim().split('\n')
-    expect(lines.slice(0, 6)).toEqual([
+    expect(lines.slice(0, 8)).toEqual([
       '(version 1)',
       '(allow default)',
+      // Nothing is written but in the project, the CLI's files and the temporary folders.
+      '(deny file-write* (subpath "/"))',
+      '(allow file-write* (subpath "/dev") (subpath "/private/tmp"))',
       '(deny file-read* file-write* (subpath "/Users") (subpath "/Volumes"))',
       // Names and sizes stay visible, contents do not.
       '(allow file-read-metadata (subpath "/Users") (subpath "/Volumes"))',
@@ -40,6 +53,59 @@ describe('the rules of the fence', () => {
       // What the CLI only reads, it cannot change.
       '(allow file-write* (subpath "/Users/ann/shop") (subpath "/Users/ann/.claude") (prefix "/Users/ann/.claude.json"))'
     ])
+  })
+
+  it('keeps the project read-only while the app writes the plans', () => {
+    const profile = macProfile({ ...fence, readonly: true })
+    expect(profile).toContain(
+      '(allow file-write* (subpath "/Users/ann/.claude") (prefix "/Users/ann/.claude.json"))'
+    )
+    // After the temporary folders, where a project may lie.
+    expect(profile).toContain('(deny file-write* (subpath "/Users/ann/shop"))')
+    expect(profile.indexOf('(deny file-write* (subpath "/Users/ann/shop"))')).toBeGreaterThan(
+      profile.indexOf('(allow file-write* (subpath "/dev")')
+    )
+    // Its examples of secrets are read, not written.
+    expect(profile).toContain(
+      '(allow file-read* (regex #"^/Users/ann/shop/(.*/)?\\.env\\.(example|sample|template|dist)$"))'
+    )
+    expect(macProfile({ ...fence, readonly: true, open: [] })).not.toContain('(allow file-write* )')
+  })
+
+  it('keeps the programs of a CLI from changing, inside the folder it writes', () => {
+    const grok = {
+      ...fence,
+      open: [
+        { path: '/Users/ann/.grok', write: true },
+        { path: '/Users/ann/.grok/bin', write: false },
+        { path: '/Users/ann/go', write: false }
+      ]
+    }
+    expect(macProfile(grok)).toContain('(deny file-write* (subpath "/Users/ann/.grok/bin"))')
+    expect(macProfile(grok)).not.toContain('(deny file-write* (subpath "/Users/ann/go"))')
+  })
+
+  it('closes the files that hold secrets by their name, wherever they are in the project', () => {
+    for (const name of ['.env', '.env.local', 'server.key', 'cert.pem', 'id_ed25519', '.npmrc']) {
+      expect(isSecret(name)).toBe(true)
+    }
+    for (const name of ['.env.example', 'id_ed25519.pub', 'env.ts', 'keys.md', 'pem']) {
+      expect(isSecret(name)).toBe(false)
+    }
+    const profile = macProfile({ ...fence, project: '/Users/ann/my.shop' })
+    expect(profile).toContain(
+      '(deny file-read* file-write* (regex #"^/Users/ann/my\\.shop/(.*/)?(\\.env(\\.[^/]+)?|'
+    )
+    // What the user closed comes after, and wins over the open examples.
+    expect(profile.indexOf('(regex #"^/Users/ann/my\\.shop/(.*/)?\\.env\\.(example')).toBeLessThan(
+      profile.indexOf('(deny file-read* file-write* (literal')
+    )
+  })
+
+  it('keeps git from taking its logins out of the keychain', () => {
+    expect(macProfile(fence)).toContain(
+      '(deny process-exec (regex #"/git-credential-osxkeychain$"))'
+    )
   })
 
   it('keeps closed what the user closed, and the names of the folders around it', () => {
@@ -81,6 +147,7 @@ describe('the rules of the fence', () => {
   it('writes the mounts of Linux in the order that hides what is closed', () => {
     const linux: Fence = {
       project: '/home/ann/shop',
+      readonly: false,
       closed: [
         { path: '/home/ann/shop/.env', dir: false },
         { path: '/home/ann/shop/keys', dir: true },
@@ -92,6 +159,7 @@ describe('the rules of the fence', () => {
         { path: '/home/ann/.missing', write: true }
       ],
       roots: ['/home', '/mnt'],
+      temp: ['/tmp', '/var/tmp'],
       sockets: [
         { path: '/run/user/1000', dir: true },
         { path: '/tmp/ssh-x/agent.1', dir: false }
@@ -99,11 +167,14 @@ describe('the rules of the fence', () => {
       keychain: false
     }
     const there = (path: string): boolean =>
-      !['/mnt', '/home/ann/.missing', '/home/ann/shop/later.pem'].includes(path)
+      !['/mnt', '/home/ann/.missing', '/home/ann/shop/later.pem', '/var/tmp'].includes(path)
     expect(linuxArguments(linux, there)).toEqual([
-      '--dev-bind',
+      // The system is read, not written; a new set of devices.
+      '--ro-bind',
       '/',
       '/',
+      '--dev',
+      '/dev',
       '--tmpfs',
       '/home',
       // The folder before what it holds.
@@ -113,6 +184,9 @@ describe('the rules of the fence', () => {
       '--bind',
       '/home/ann/.codex/sessions',
       '/home/ann/.codex/sessions',
+      '--bind',
+      '/tmp',
+      '/tmp',
       '--bind',
       '/home/ann/shop',
       '/home/ann/shop',
@@ -134,6 +208,10 @@ describe('the rules of the fence', () => {
       '--die-with-parent',
       '--'
     ])
+    // While the app writes the plans, the project is read, not written.
+    const args = linuxArguments({ ...linux, readonly: true }, there)
+    expect(args.join(' ')).toContain('--ro-bind /home/ann/shop /home/ann/shop')
+    expect(args.join(' ')).not.toContain('--bind /home/ann/shop /home/ann/shop')
   })
 
   it('wraps the program for the system, and not where there is no sandbox', () => {
@@ -156,6 +234,12 @@ describe('the rules of the fence', () => {
       '/Users/ann/tex/bin/universal',
       '/Users/ann/.local/bin'
     ])
+    // Nothing in the folder of another CLI, nor what holds it.
+    const more =
+      '/Users/ann/.grok/bin:/Users/ann/.grok/bin/tools:/Users/ann/Library/bin:/Users/ann/go/bin'
+    expect(
+      toolFolders(more, '/Users/ann', ['/Users'], ['/Users/ann/.grok', '/Users/ann/go/x'])
+    ).toEqual(['/Users/ann/Library/bin'])
   })
 })
 
@@ -165,37 +249,57 @@ describe.runIf(process.platform === 'darwin')('the fence on macOS', () => {
   const people = join(base, 'people')
   const home = join(people, 'ann')
   const shop = join(home, 'shop')
-  for (const dir of [join(shop, 'app', 'keys'), join(home, '.cli'), join(home, 'tools')]) {
-    mkdirSync(dir, { recursive: true })
-  }
+  // Stands for a folder of the system that the user can write, such as the one of Homebrew.
+  const system = join(base, 'system')
+  const scratch = join(base, 'scratch')
+  const dirs = [
+    join(shop, 'app', 'keys'),
+    join(shop, 'config'),
+    join(home, '.cli', 'bin'),
+    join(home, 'tools'),
+    system,
+    join(scratch, 'bin')
+  ]
+  for (const dir of dirs) mkdirSync(dir, { recursive: true })
   const files: Record<string, string> = {
     [join(shop, 'a.txt')]: 'inside',
     [join(shop, '.env')]: 'secret',
+    [join(shop, '.env.example')]: 'WORD=',
+    [join(shop, 'config', '.env.local')]: 'secret',
+    [join(shop, 'server.key')]: 'key',
     [join(shop, 'app', 'keys', 'k.pem')]: 'key',
     [join(home, 'notes.txt')]: 'personal',
     [join(home, 'tools', 'tool.txt')]: 'tool',
-    [join(home, '.cli.json')]: '{}'
+    [join(home, '.cli.json')]: '{}',
+    [join(home, '.cli', 'bin', 'cli')]: 'program'
   }
   for (const [file, words] of Object.entries(files)) writeFileSync(file, words)
-  const profile = macProfile({
+  for (const name of ['git-credential-osxkeychain', 'helper']) {
+    writeFileSync(join(scratch, 'bin', name), '#!/bin/sh\necho login\n', { mode: 0o755 })
+  }
+  const fence: Fence = {
     project: shop,
+    readonly: false,
     closed: [
       { path: join(shop, '.env'), dir: false },
       { path: join(shop, 'app', 'keys'), dir: true }
     ],
     open: [
       { path: join(home, '.cli'), write: true },
+      { path: join(home, '.cli', 'bin'), write: false },
       { path: join(home, '.cli.json'), write: true, prefix: true },
       { path: join(home, 'tools'), write: false }
     ],
     roots: [people],
+    temp: [scratch],
     sockets: [],
     keychain: false
-  })
+  }
   afterAll(() => rmSync(base, { recursive: true, force: true }))
 
   /** Whether the shell command ran inside the fence. */
-  const runs = (command: string): boolean => {
+  const runs = (command: string, readonly = false): boolean => {
+    const profile = macProfile({ ...fence, readonly })
     try {
       execFileSync('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', command], {
         cwd: shop,
@@ -221,6 +325,23 @@ describe.runIf(process.platform === 'darwin')('the fence on macOS', () => {
     expect(runs('touch app/new && rm app/new')).toBe(true)
   })
 
+  it('closes the files that hold secrets by their name, the day they are made too', () => {
+    expect(runs('cat config/.env.local')).toBe(false)
+    expect(runs('cat server.key')).toBe(false)
+    expect(runs('echo key > config/new.pem')).toBe(false)
+    expect(runs('cat .env.example')).toBe(true)
+  })
+
+  it('keeps the project read-only while the app writes the plans', () => {
+    expect(runs('cat a.txt', true)).toBe(true)
+    expect(runs('echo more >> a.txt', true)).toBe(false)
+    expect(runs('touch new.txt', true)).toBe(false)
+    expect(runs('echo WORD=x > .env.example', true)).toBe(false)
+    // The CLI still writes its own files, and the temporary folder.
+    expect(runs(`touch ${join(home, '.cli', 'session')}`, true)).toBe(true)
+    expect(runs(`touch ${join(scratch, 'note')}`, true)).toBe(true)
+  })
+
   it('closes the folders of people, except what the CLI needs', () => {
     expect(runs(`cat ${join(home, 'notes.txt')}`)).toBe(false)
     expect(runs(`ls ${home}`)).toBe(false)
@@ -234,5 +355,20 @@ describe.runIf(process.platform === 'darwin')('the fence on macOS', () => {
         `echo '{"a":1}' > ${join(home, '.cli.json.tmp')} && mv ${join(home, '.cli.json.tmp')} ${join(home, '.cli.json')}`
       )
     ).toBe(true)
+  })
+
+  it('writes nowhere else: no program changes to run later outside the fence', () => {
+    // The programs of the CLI, inside the folder it writes.
+    expect(runs(`cat ${join(home, '.cli', 'bin', 'cli')}`)).toBe(true)
+    expect(runs(`echo bad >> ${join(home, '.cli', 'bin', 'cli')}`)).toBe(false)
+    expect(runs(`touch ${join(home, '.cli', 'bin', 'new')}`)).toBe(false)
+    // A folder of the system that the user can write.
+    expect(runs(`touch ${join(system, 'tool')}`)).toBe(false)
+    expect(runs('echo x > /dev/null')).toBe(true)
+  })
+
+  it("keeps git's keychain helper from running", () => {
+    expect(runs(join(scratch, 'bin', 'helper'))).toBe(true)
+    expect(runs(join(scratch, 'bin', 'git-credential-osxkeychain'))).toBe(false)
   })
 })

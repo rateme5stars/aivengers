@@ -1,8 +1,9 @@
 import type { AgentChange, PermissionAsk } from '../../shared/api'
 import { list, object, text } from '../agents/catalog/collect'
 import type { Rpc } from '../agents/json-lines'
+import { RULES_TOOL } from '../fence/explain'
 import type { Fence } from '../fence/rules'
-import type { AgentRoad, Listener } from './agent'
+import type { AgentRoad, AgentToolsServer, Listener } from './agent'
 
 // Antigravity and Grok are reached through the Agent Client Protocol:
 // JSON-RPC over the standard input and output of the CLI. Each message is a
@@ -36,6 +37,19 @@ export function acpAsk(call: unknown): PermissionAsk {
   }
 }
 
+/**
+ * Whether a tool call is one of the app's own tools, on the server named
+ * `server`: Antigravity names the server and the tool, Grok joins them.
+ */
+export function callsAppTool(call: unknown, server: string): boolean {
+  const input = object(object(call).rawInput)
+  const tool = RULES_TOOL.name
+  return (
+    (input.ServerName === server && input.ToolName === tool) ||
+    (input.variant === 'MCPTool' && input.tool_name === `${server}__${tool}`)
+  )
+}
+
 /** A conversation as the CLI opened it. */
 export interface AcpSession {
   rpc: Rpc
@@ -53,6 +67,11 @@ export interface AcpCli {
    * opens, with no `before`, then at each change.
    */
   apply: (session: AcpSession, change: AgentChange, before?: AgentChange) => Promise<void>
+  /**
+   * Whether the app says Allow to what the CLI asks now, without asking the
+   * user: for a mode the app runs on behalf of the CLI.
+   */
+  allows?: () => boolean
 }
 
 /** What opening an agent of the protocol needs besides its CLI. */
@@ -62,6 +81,8 @@ export interface AcpWays {
   listen?: Partial<Listener>
   /** What the agent can reach on this machine; without it, what the user can. */
   fence?: Fence
+  /** The app's tools for the agent. */
+  tools?: AgentToolsServer
 }
 
 /** Opens a conversation over `rpc`, in `cwd`, with the setting of the agent. */
@@ -70,7 +91,7 @@ export async function openAcp(
   cwd: string,
   cli: AcpCli,
   setting: AgentChange,
-  { resume, listen = {} }: AcpWays = {}
+  { resume, listen = {}, tools }: AcpWays = {}
 ): Promise<AgentRoad> {
   /** What the agent writes comes in pieces: they make one text until it does something else. */
   let words = ''
@@ -88,7 +109,13 @@ export async function openAcp(
     const given = object(params)
     flush()
     const asked = acpAsk(given.toolCall)
-    const allowed = listen.ask === undefined ? false : await listen.ask(asked)
+    // The app's own tools only tell: they need nobody's leave.
+    const allowed =
+      cli.allows?.() === true || (tools !== undefined && callsAppTool(given.toolCall, tools.name))
+        ? true
+        : listen.ask === undefined
+          ? false
+          : await listen.ask(asked)
     if (allowed === false)
       listen.activity?.({ kind: 'refused', tool: asked.tool, detail: asked.detail })
     // Once, either way: the next time, the CLI asks again.
@@ -130,7 +157,10 @@ export async function openAcp(
 
   try {
     await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {} }, 60_000)
-    const where = { cwd, mcpServers: [] }
+    // The app's tools, over HTTP, which the CLI says it can reach.
+    const mcpServers =
+      tools === undefined ? [] : [{ type: 'http', name: tools.name, url: tools.url, headers: [] }]
+    const where = { cwd, mcpServers }
     let opened: unknown
     let id: string | undefined
     if (resume !== undefined) {

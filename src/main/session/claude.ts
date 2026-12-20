@@ -11,9 +11,10 @@ import { spawn } from 'child_process'
 import type { Activity, AgentChange, AgentSetting, PermissionAsk } from '../../shared/api'
 import type { Located } from '../agents/agents'
 import { object, text as textOf } from '../agents/catalog/collect'
+import { RULES_TOOL } from '../fence/explain'
 import { insideFence } from '../fence/machine'
 import type { Fence } from '../fence/rules'
-import type { AgentRoad, Listener } from './agent'
+import type { AgentRoad, AgentToolsServer, Listener } from './agent'
 
 /** The first line of a text: a command can be long. */
 const firstLine = (text: string): string => text.split('\n', 1)[0].trim()
@@ -119,6 +120,8 @@ export interface ClaudeWays {
   resume?: string
   /** What the agent can reach on this machine; without it, what the user can. */
   fence?: Fence
+  /** The app's tools for the agent. */
+  tools?: AgentToolsServer
 }
 
 /**
@@ -146,6 +149,17 @@ export function fencedClaude(
 }
 
 /**
+ * The app's tools, beside the user's own: always in sight of the model, never
+ * behind Claude Code's search of tools, and used without asking the user.
+ */
+export function claudeTools(tools: AgentToolsServer): Pick<Options, 'mcpServers' | 'allowedTools'> {
+  return {
+    mcpServers: { [tools.name]: { type: 'http', url: tools.url, alwaysLoad: true } },
+    allowedTools: [`mcp__${tools.name}__${RULES_TOOL.name}`]
+  }
+}
+
+/**
  * Opens Claude Code for one agent, in `cwd`: the user's own claude, with
  * Claude Code's own system prompt and the user's settings, as in a terminal,
  * and the model, effort and mode chosen for the agent.
@@ -154,7 +168,7 @@ export function openClaude(
   located: Located,
   setting: AgentSetting,
   cwd: string,
-  { query = sdkQuery, keep = true, listen = {}, resume, fence }: ClaudeWays = {}
+  { query = sdkQuery, keep = true, listen = {}, resume, fence, tools }: ClaudeWays = {}
 ): AgentRoad {
   const input = inbox()
   /** The id of the conversation, as Claude Code last told it. */
@@ -188,7 +202,8 @@ export function openClaude(
       ...(listen.ask === undefined ? {} : { canUseTool }),
       ...(keep ? {} : { persistSession: false }),
       ...(resume === undefined ? {} : { resume }),
-      ...(fence === undefined ? {} : fencedClaude(fence))
+      ...(fence === undefined ? {} : fencedClaude(fence)),
+      ...(tools === undefined ? {} : claudeTools(tools))
     }
   })
   const answers = session[Symbol.asyncIterator]()

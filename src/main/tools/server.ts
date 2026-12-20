@@ -1,0 +1,128 @@
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type Tool
+} from '@modelcontextprotocol/sdk/types.js'
+import { randomBytes } from 'crypto'
+import { createServer, type IncomingMessage, type Server as Http, type ServerResponse } from 'http'
+import type { AddressInfo } from 'net'
+import { RULES_TOOL } from '../fence/explain'
+
+/** What the app's tools tell one agent. */
+export interface AgentTools {
+  /** The rules of its fence; for one path, what it can do with that path. */
+  rules: (path?: string) => string
+}
+
+/** Where an agent reaches the app's tools, by the name of the server; `close` takes them back. */
+export interface ToolsEndpoint {
+  name: string
+  url: string
+  close: () => void
+}
+
+const RULES: Tool = {
+  name: RULES_TOOL.name,
+  title: 'The rules of AIvengers',
+  description:
+    'The rules of AIvengers, the app you work in: what you can read and write, and why a read, a write or a command is refused ("Operation not permitted", "Permission denied", "Read-only file system"). Call it when something is refused. Give a path to learn what you can do with it.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'A file or a folder: absolute, or from the project.' }
+    }
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false }
+}
+
+/**
+ * The tools of the app, for the agents: one server on this machine only, over
+ * HTTP, as every CLI can reach. Each agent has an address of its own, with a
+ * secret in it: another program cannot guess it.
+ */
+export class AppTools {
+  private readonly agents = new Map<string, AgentTools>()
+  private http?: Http
+  private listening?: Promise<number>
+
+  /** The address of the tools for one agent, while it lasts. */
+  async endpoint(tools: AgentTools): Promise<ToolsEndpoint> {
+    const port = await this.listen()
+    const secret = randomBytes(24).toString('hex')
+    this.agents.set(secret, tools)
+    return {
+      name: RULES_TOOL.server,
+      url: `http://127.0.0.1:${port}/mcp/${secret}`,
+      close: () => this.agents.delete(secret)
+    }
+  }
+
+  /** Stops the server: no address answers any more. */
+  close(): void {
+    this.http?.close()
+    this.http = undefined
+    this.listening = undefined
+    this.agents.clear()
+  }
+
+  private listen(): Promise<number> {
+    this.listening ??= new Promise((done, fail) => {
+      const http = createServer((request, response) => void this.answer(request, response))
+      http.once('error', fail)
+      http.listen(0, '127.0.0.1', () => done((http.address() as AddressInfo).port))
+      // The app does not stay open for it.
+      http.unref()
+      this.http = http
+    })
+    return this.listening
+  }
+
+  /** One request: a server of its own answers it, and nothing is kept between requests. */
+  private async answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const secret = /^\/mcp\/([0-9a-f]+)$/.exec(request.url ?? '')?.[1]
+    const tools = secret === undefined ? undefined : this.agents.get(secret)
+    if (tools === undefined) {
+      response.writeHead(404).end()
+      return
+    }
+    const server = new Server(
+      { name: RULES_TOOL.server, version: '1' },
+      { capabilities: { tools: {} } }
+    )
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [RULES] }))
+    server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+      if (params.name !== RULES.name) {
+        return {
+          content: [{ type: 'text', text: `No tool is called ${params.name}.` }],
+          isError: true
+        }
+      }
+      const path = params.arguments?.path
+      const text = tools.rules(typeof path === 'string' && path.trim() !== '' ? path : undefined)
+      return { content: [{ type: 'text', text }] }
+    })
+    const port = (this.http?.address() as AddressInfo | null)?.port
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+      // A web page cannot reach it through a name of its own.
+      enableDnsRebindingProtection: true,
+      allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`]
+    })
+    response.on('close', () => {
+      void transport.close()
+      void server.close()
+    })
+    try {
+      await server.connect(transport)
+      await transport.handleRequest(request, response)
+    } catch {
+      if (!response.headersSent) response.writeHead(500).end()
+    }
+  }
+}
+
+/** The tools of the app, while it runs. */
+export const appTools = new AppTools()

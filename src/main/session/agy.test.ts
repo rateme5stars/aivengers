@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentSetting } from '../../shared/api'
 import { acpTool } from './acp'
 import type { Fence } from '../fence/rules'
-import { AUTO_IN_FENCE, agyArgs, agyModelId, autoRefused, openAgy } from './agy'
+import { agyArgs, agyModelId, autoByApp, openAgy } from './agy'
 import { fakeRpc } from './fake-rpc'
 
 const LOCATED = { file: '/bin/agy', env: { PATH: '/bin' } }
@@ -89,6 +89,38 @@ describe('openAgy', () => {
     ])
   })
 
+  it("gives Antigravity the app's tools, and lets it call them without asking the user", async () => {
+    const rpc = agy()
+    const ask = vi.fn().mockResolvedValue(false)
+    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc' }
+    await openAgy(LOCATED, SETTING, '/w', { connect: () => rpc, listen: { ask }, tools })
+    expect(rpc.calls[1]).toEqual([
+      'session/new',
+      { cwd: '/w', mcpServers: [{ type: 'http', name: 'aivengers', url: tools.url, headers: [] }] }
+    ])
+    // As Antigravity asks to call a tool of a server.
+    const call = (ServerName: string, ToolName: string): unknown => ({
+      toolCall: {
+        kind: 'execute',
+        title: `MCP Tool ${ToolName}`,
+        rawInput: { Arguments: { path: '.env' }, ServerName, ToolName }
+      },
+      options: [
+        { optionId: 'allow', kind: 'allow_once' },
+        { optionId: 'deny', kind: 'reject_once' }
+      ]
+    })
+    expect(await rpc.ask('session/request_permission', call('aivengers', 'rules'))).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow' }
+    })
+    expect(ask).not.toHaveBeenCalled()
+    // Another server's tool of the same name is the user's to allow.
+    expect(await rpc.ask('session/request_permission', call('other', 'rules'))).toEqual({
+      outcome: { outcome: 'selected', optionId: 'deny' }
+    })
+    expect(ask).toHaveBeenCalledTimes(1)
+  })
+
   it('asks the user what Antigravity asks permission for, and answers once, either way', async () => {
     const rpc = agy()
     const ask = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
@@ -170,6 +202,8 @@ describe('openAgy', () => {
 describe('Antigravity inside the fence', () => {
   const fence: Fence = {
     project: '/w',
+    readonly: true,
+    temp: [],
     closed: [],
     open: [],
     roots: ['/Users'],
@@ -182,23 +216,69 @@ describe('Antigravity inside the fence', () => {
     expect(agyArgs(fence)).toEqual(['--settings', '{"enableTerminalSandbox":false}', 'acp'])
   })
 
-  it('refuses the Auto mode inside the fence on macOS, where its own sandbox cannot start', async () => {
-    expect(autoRefused(true, 'darwin')).toBe(true)
-    expect(autoRefused(true, 'linux')).toBe(false)
-    expect(autoRefused(false, 'darwin')).toBe(false)
-    if (!autoRefused(true)) return
-    const connect = vi.fn(() => agy())
-    await expect(
-      openAgy(LOCATED, { ...SETTING, mode: 'auto' }, '/w', { connect, fence })
-    ).rejects.toThrow(AUTO_IN_FENCE)
-    // The CLI does not even start.
-    expect(connect).not.toHaveBeenCalled()
-
+  it('runs the Auto mode itself inside the fence on macOS: Antigravity asks, and the app says Allow', async () => {
+    expect(autoByApp(true, 'darwin')).toBe(true)
+    expect(autoByApp(true, 'linux')).toBe(false)
+    expect(autoByApp(false, 'darwin')).toBe(false)
+    if (!autoByApp(true)) return
+    const request = {
+      toolCall: {
+        kind: 'execute',
+        title: 'curl example.com',
+        rawInput: { command: 'curl example.com' }
+      },
+      options: [
+        { optionId: 'yes', kind: 'allow_once' },
+        { optionId: 'no', kind: 'reject_once' }
+      ]
+    }
     const rpc = agy()
-    const agent = await openAgy(LOCATED, SETTING, '/w', { connect: () => rpc, fence })
-    const before = rpc.calls.length
-    await expect(agent.configure({ ...SETTING, mode: 'auto' })).rejects.toThrow(AUTO_IN_FENCE)
-    expect(rpc.calls.slice(before)).toEqual([])
+    const ask = vi.fn().mockResolvedValue(false)
+    const agent = await openAgy(LOCATED, { ...SETTING, mode: 'auto' }, '/w', {
+      connect: () => rpc,
+      fence,
+      listen: { ask }
+    })
+    // Antigravity is told accept-edits, where it asks before each command.
+    expect(rpc.calls.at(-1)).toEqual([
+      'session/set_mode',
+      { sessionId: 's1', modeId: 'accept-edits' }
+    ])
+    expect(await rpc.ask('session/request_permission', request)).toEqual({
+      outcome: { outcome: 'selected', optionId: 'yes' }
+    })
+    expect(ask).not.toHaveBeenCalled()
+
+    // In another mode, the user answers again.
+    await agent.configure({ ...SETTING, mode: 'plan' })
+    expect(rpc.calls.at(-1)).toEqual(['session/set_mode', { sessionId: 's1', modeId: 'plan' }])
+    expect(await rpc.ask('session/request_permission', request)).toEqual({
+      outcome: { outcome: 'selected', optionId: 'no' }
+    })
+    expect(ask).toHaveBeenCalledTimes(1)
+
+    // Back to Auto: Antigravity is told accept-edits again, and the app answers.
+    await agent.configure({ ...SETTING, mode: 'auto' })
+    expect(rpc.calls.at(-1)).toEqual([
+      'session/set_mode',
+      { sessionId: 's1', modeId: 'accept-edits' }
+    ])
+    expect(await rpc.ask('session/request_permission', request)).toEqual({
+      outcome: { outcome: 'selected', optionId: 'yes' }
+    })
+
+    // From accept-edits to Auto, Antigravity is told nothing: its mode is the same.
+    const plain = agy()
+    const other = await openAgy(LOCATED, { ...SETTING, mode: 'accept-edits' }, '/w', {
+      connect: () => plain,
+      fence
+    })
+    const before = plain.calls.length
+    await other.configure({ ...SETTING, mode: 'auto' })
+    expect(plain.calls.slice(before)).toEqual([])
+    expect(await plain.ask('session/request_permission', request)).toEqual({
+      outcome: { outcome: 'selected', optionId: 'yes' }
+    })
   })
 })
 

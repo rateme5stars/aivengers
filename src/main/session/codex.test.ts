@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentSetting } from '../../shared/api'
 import type { Fence } from '../fence/rules'
-import { codexConfig, codexFilesystem, codexTool, FENCE_PROFILE, openCodex } from './codex'
+import {
+  codexConfig,
+  codexFilesystem,
+  codexTool,
+  codexTools,
+  FENCE_PROFILE,
+  openCodex
+} from './codex'
 import { fakeRpc } from './fake-rpc'
 
 const LOCATED = { file: '/bin/codex', env: { PATH: '/bin' } }
@@ -180,6 +187,8 @@ describe('openCodex', () => {
 describe('Codex inside the fence', () => {
   const fence: Fence = {
     project: '/Users/ann/shop',
+    readonly: false,
+    temp: [],
     closed: [{ path: '/Users/ann/shop/.env', dir: false }],
     open: [
       { path: '/Users/ann/.codex', write: true },
@@ -205,17 +214,42 @@ describe('Codex inside the fence', () => {
     expect(codexConfig(':read-only', fence)).toEqual({
       default_permissions: FENCE_PROFILE,
       permissions: {
-        [FENCE_PROFILE]: { extends: ':read-only', filesystem: codexFilesystem(fence) }
+        [FENCE_PROFILE]: {
+          extends: ':read-only',
+          filesystem: codexFilesystem(fence),
+          // Its commands never go online, whatever the mode says.
+          network: { enabled: false }
+        }
       }
     })
     expect(codexConfig('', fence)).toMatchObject({
       permissions: { [FENCE_PROFILE]: { extends: ':workspace' } }
     })
+    // While the agents change no file of the project, Codex only reads, whatever the mode.
+    expect(codexConfig(':workspace', { ...fence, readonly: true })).toMatchObject({
+      permissions: { [FENCE_PROFILE]: { extends: ':read-only' } }
+    })
     expect(codexConfig(':danger-full-access', fence)).toEqual({
       default_permissions: ':danger-full-access'
     })
     expect(codexConfig(':workspace')).toEqual({ default_permissions: ':workspace' })
+    expect(codexTools({ name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc' })).toEqual({
+      mcp_servers: { aivengers: { url: 'http://127.0.0.1:4000/mcp/abc' } }
+    })
     expect(codexConfig('')).toBeUndefined()
+  })
+
+  it("gives Codex the app's tools in the settings of the thread, beside the fence", async () => {
+    const rpc = fakeRpc((method) =>
+      method === 'thread/start'
+        ? { thread: { id: 't1' }, activePermissionProfile: { id: FENCE_PROFILE } }
+        : {}
+    )
+    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc' }
+    await openCodex(LOCATED, SETTING, '/Users/ann/shop', { connect: () => rpc, fence, tools })
+    const [method, where] = rpc.calls[1] as [string, { config: Record<string, unknown> }]
+    expect(method).toBe('thread/start')
+    expect(where.config).toEqual({ ...codexConfig(SETTING.mode, fence), ...codexTools(tools) })
   })
 
   it('starts Codex itself inside the fence of the app only with full access', async () => {

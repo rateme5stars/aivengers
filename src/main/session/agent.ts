@@ -21,6 +21,12 @@ export interface AgentRoad {
   close(): void
 }
 
+/** The app's tools for an agent: an MCP server on this machine, by its name. */
+export interface AgentToolsServer {
+  name: string
+  url: string
+}
+
 /** Hears what the CLI of an agent tells. */
 export interface Listener {
   /** What the agent writes and does during a turn. */

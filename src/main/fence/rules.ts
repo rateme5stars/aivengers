@@ -4,11 +4,14 @@ import { posix } from 'path'
 // not by the agent. The app starts each CLI inside the fence; every program
 // that the CLI starts inherits it, and no program inside can loosen it.
 //
-// Inside the project an agent does everything, except with the paths that the
-// user closed. Outside it, the folders of people are closed, except what its
-// CLI needs to run. The folders of the system stay as they are: programs and
-// libraries are there, and no personal data. Nothing here touches the disk:
-// the paths arrive real and absolute.
+// Inside the project an agent reads everything, except the paths that the
+// user closed and the files that hold secrets by their name; while the app
+// only writes plans, it changes nothing there. Outside it, the folders of
+// people are closed, except what its CLI needs to run. The folders of the
+// system stay readable: programs and libraries are there, and no personal
+// data. Nothing is written outside the project, the CLI's own files and the
+// temporary folders, so that no program changes to run later outside the
+// fence. Nothing here touches the disk: the paths arrive real and absolute.
 
 /** A path that the user closed to the agents. */
 export interface Closed {
@@ -34,11 +37,15 @@ export interface Opening {
 export interface Fence {
   /** The real path of the project folder. */
   project: string
+  /** The agents change no file of the project: the app writes for them. */
+  readonly: boolean
   closed: Closed[]
   /** What the CLI needs outside the project: its own files, its program, the tools. */
   open: Opening[]
   /** Where personal data lives on this machine: closed, except the project and `open`. */
   roots: string[]
+  /** The temporary folders, outside `roots`: the only ones written besides the project and `open`. */
+  temp: string[]
   /**
    * Sockets that sign in for the user, such as the one of ssh-agent, or a
    * folder of them: closed to every program inside.
@@ -52,6 +59,22 @@ export interface Fence {
    * to all, for a program checks a secure connection through them.
    */
   keychain: boolean
+}
+
+/** The names of the files that hold secrets: environments, keys and logins. */
+const SECRET = String.raw`\.env(\.[^/]+)?|[^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|\.(npmrc|pypirc|netrc|git-credentials)`
+
+/** The examples of an environment, which hold none: they stay open. */
+const EXAMPLE = String.raw`\.env\.(example|sample|template|dist)`
+
+/** Whether the name of a file says it holds a secret. */
+export function isSecret(name: string): boolean {
+  return new RegExp(`^(${SECRET})$`).test(name) && !new RegExp(`^${EXAMPLE}$`).test(name)
+}
+
+/** A path, as a regular expression that matches it alone. */
+function literally(path: string): string {
+  return path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /** The folders that hold the data of people, by platform. The home folder is always one. */
@@ -97,6 +120,9 @@ const LAUNCHERS =
 const LAUNCHD_SOCKETS =
   '(regex #"^/private/(var/run|tmp)/com\\.apple\\.launchd\\.[^/]+/Listeners$")'
 
+/** The helper through which git reads its logins in the keychain, without asking the user. */
+const GIT_KEYCHAIN = '(regex #"/git-credential-osxkeychain$")'
+
 /**
  * The profile for sandbox-exec, the sandbox of macOS. A later rule wins over
  * an earlier one.
@@ -104,16 +130,29 @@ const LAUNCHD_SOCKETS =
 export function macProfile(fence: Fence): string {
   const project = quoted(fence.project)
   const writable = fence.open.filter((one) => one.write)
+  // What the CLI only reads inside a folder it writes: its programs, which no command changes.
+  const locked = fence.open.filter(
+    (one) =>
+      !one.write && writable.some((open) => open.path !== one.path && within(open.path, one.path))
+  )
+  const written = [...(fence.readonly ? [] : [`(subpath ${project})`]), openings(writable)]
   const lines = [
     '(version 1)',
     '(allow default)',
+    // Nothing is written but where the rules below say: no program of the machine, a CLI or a
+    // tool of Homebrew, changes to run later outside the fence.
+    '(deny file-write* (subpath "/"))',
+    `(allow file-write* (subpath "/dev") ${subpaths(fence.temp)})`,
     `(deny file-read* file-write* ${subpaths(fence.roots)})`,
     // The name and the size of a file stay visible, not its content, and a folder cannot be
     // listed. Without this a CLI cannot follow its own links or check a secure connection.
     `(allow file-read-metadata ${subpaths(fence.roots)})`,
-    `(allow file-read* (subpath ${project}) ${openings(fence.open)})`,
-    `(allow file-write* (subpath ${project}) ${openings(writable)})`
+    `(allow file-read* (subpath ${project}) ${openings(fence.open)})`
   ]
+  if (written.join('') !== '') lines.push(`(allow file-write* ${written.join(' ').trim()})`)
+  // The project may lie in a temporary folder.
+  if (fence.readonly) lines.push(`(deny file-write* (subpath ${project}))`)
+  if (locked.length > 0) lines.push(`(deny file-write* ${openings(locked)})`)
   // A folder that holds a closed path keeps its name: renamed, it would take the path out of its
   // rule. What it holds still changes. The project and the folders above it keep theirs too.
   const kept = new Set([fence.project, ...above(fence.project)])
@@ -122,6 +161,13 @@ export function macProfile(fence: Fence): string {
   }
   const literals = [...kept].sort().map((path) => `(literal ${quoted(path)})`)
   lines.push(`(deny file-write* ${literals.join(' ')})`)
+  // The files that hold secrets by their name, wherever they are in the project, the day they
+  // are made too; their examples stay open.
+  const inside = `^${literally(fence.project)}/(.*/)?`
+  lines.push(`(deny file-read* file-write* (regex #"${inside}(${SECRET})$"))`)
+  lines.push(
+    `(allow file-read*${fence.readonly ? '' : ' file-write*'} (regex #"${inside}${EXAMPLE}$"))`
+  )
   if (fence.closed.length > 0) {
     const closed = fence.closed
       .map((one) => `(${one.dir ? 'subpath' : 'literal'} ${quoted(one.path)})`)
@@ -136,6 +182,9 @@ export function macProfile(fence: Fence): string {
   lines.push(`(deny network-outbound ${sockets})`)
   if (writable.length > 0) lines.push(`(allow network-outbound ${openings(writable)})`)
   lines.push(`(deny mach-lookup ${LAUNCHERS})`, '(deny appleevent-send)')
+  // The keychain stays open to a CLI that keeps its login there, and with it every item that
+  // trusts a helper: git's logins would come out without the user being asked.
+  lines.push(`(deny process-exec ${GIT_KEYCHAIN})`)
   return lines.join('\n') + '\n'
 }
 
@@ -145,7 +194,8 @@ export function macProfile(fence: Fence): string {
  * bwrap cannot mount over a path that is not.
  */
 export function linuxArguments(fence: Fence, exists: (path: string) => boolean): string[] {
-  const args = ['--dev-bind', '/', '/']
+  // The system can be read, not written; the devices are a new set of the harmless ones.
+  const args = ['--ro-bind', '/', '/', '--dev', '/dev']
   // An empty folder lies over each folder of people.
   for (const root of fence.roots) if (exists(root)) args.push('--tmpfs', root)
   // A folder comes before what it holds, or it would lie over it.
@@ -154,7 +204,11 @@ export function linuxArguments(fence: Fence, exists: (path: string) => boolean):
     if (!exists(one.path) || within(fence.project, one.path)) continue
     args.push(one.write ? '--bind' : '--ro-bind', one.path, one.path)
   }
-  args.push('--bind', fence.project, fence.project)
+  for (const one of fence.temp) {
+    if (exists(one) && !within(fence.project, one)) args.push('--bind', one, one)
+  }
+  // After the temporary folders: the project may lie in one.
+  args.push(fence.readonly ? '--ro-bind' : '--bind', fence.project, fence.project)
   // A mount cannot be renamed, and it moves with its folder: what is closed stays closed. An
   // empty folder that cannot change lies over a closed one, so that writing there fails too.
   for (const one of fence.closed) {
@@ -192,18 +246,27 @@ export function fenced(
 /**
  * The folders of the tools on the PATH that are inside a personal folder: a
  * language or a build tool that the user installed for themselves. A folder
- * named "bin" opens the installation it belongs to.
+ * named "bin" opens the installation it belongs to. `others` are the folders
+ * of the other CLIs, with their logins: nothing in them opens, nor what holds
+ * them, even when the PATH leads there.
  */
-export function toolFolders(path: string, home: string, roots: string[]): string[] {
+export function toolFolders(
+  path: string,
+  home: string,
+  roots: string[],
+  others: string[] = []
+): string[] {
   const folders = new Set<string>()
+  // Folders where many programs keep their data, logins among them: only their "bin" opens.
+  const shared = [home, `${home}/.local`, `${home}/.config`, `${home}/Library`]
   for (const entry of path.split(':')) {
     if (entry === '' || !entry.startsWith('/')) continue
     if (!roots.some((root) => within(root, entry))) continue
     const trimmed = posix.normalize(entry).replace(/(.)\/+$/, '$1')
     const parent = trimmed.replace(/\/bin$/, '')
-    // The home folder itself never opens, nor ~/.local, where programs keep their data.
-    const shared = parent === home || parent === `${home}/.local` || !within(home, parent)
-    folders.add(shared ? trimmed : parent)
+    const folder = shared.includes(parent) || !within(home, parent) ? trimmed : parent
+    if (others.some((one) => within(one, folder) || within(folder, one))) continue
+    folders.add(folder)
   }
   folders.delete(home)
   return [...folders]
