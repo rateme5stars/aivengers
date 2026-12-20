@@ -54,9 +54,29 @@ test('a session starts with the agents the user adds, and says why it cannot', a
     const discussion = page.getByRole('log', { name: 'Discussion' })
     await expect(discussion.getByText('A shop that sells tea.')).toBeVisible()
 
-    // 4. Close session: back to the project.
+    // 4. Close session: back to the project, where the session is kept.
     await page.getByRole('button', { name: 'Close session' }).click()
     await expect(page.getByRole('heading', { name: 'my-site' })).toBeVisible()
+    const kept = page.getByRole('list', { name: 'Sessions of this project' })
+    await expect(kept.getByText('A shop that sells tea.')).toBeVisible()
+
+    // 5. Open it again: the same session, with what happened in it.
+    await kept.getByRole('button', { name: 'Open' }).click()
+    await expect(
+      page.getByRole('log', { name: 'Discussion' }).getByText('A shop that sells tea.')
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Close session' }).click()
+
+    // 6. Rename it: the list shows the new name, kept in the main process.
+    await page.getByRole('button', { name: 'Rename the session A shop that sells tea.' }).click()
+    await page.getByRole('textbox', { name: 'Name' }).fill('Tea shop')
+    await page.getByRole('button', { name: 'Save' }).click()
+    await expect(kept.getByText('Tea shop', { exact: true })).toBeVisible()
+
+    // 7. Delete it, once confirmed: it is gone from the list.
+    await page.getByRole('button', { name: 'Delete the session Tea shop' }).click()
+    await page.getByRole('button', { name: 'Delete session' }).click()
+    await expect(kept).toBeHidden()
   } finally {
     await app.close().catch(() => undefined)
     await home.remove()

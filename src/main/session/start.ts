@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto'
 import { stat } from 'fs/promises'
 import { MIN_AGENTS, type Session, type StartRequest, type StartResult } from '../../shared/api'
 import { AGENTS, locateAgents, type Located } from '../agents/agents'
@@ -11,6 +12,8 @@ export interface StartPlace {
   /** Whether a folder is there. */
   isFolder?: (path: string) => Promise<boolean>
   now?: () => Date
+  /** A new id for the session. */
+  newId?: () => string
 }
 
 const folderThere = (path: string): Promise<boolean> =>
@@ -30,7 +33,8 @@ export async function startSession(
     isOpened,
     locate = () => locateAgents(),
     isFolder = folderThere,
-    now = () => new Date()
+    now = () => new Date(),
+    newId = randomUUID
   }: StartPlace
 ): Promise<StartResult> {
   const problems: string[] = []
@@ -73,5 +77,7 @@ export async function startSession(
     name: names[index],
     title: AGENTS.find((one) => one.name === setting.brand)!.title
   }))
-  return { session: { project: request.project, goal, agents, startedAt: now().toISOString() } }
+  return {
+    session: { id: newId(), project: request.project, goal, agents, startedAt: now().toISOString() }
+  }
 }

@@ -4,6 +4,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { createApi, registerApi } from './api'
 import { RecentProjects } from './projects'
+import { SessionStore } from './session/store'
 
 // A test of the whole app names a data folder of its own, so that it never
 // touches the data of the user.
@@ -62,7 +63,8 @@ app.whenReady().then(() => {
   })
 
   const recent = new RecentProjects(join(app.getPath('userData'), 'projects.json'))
-  registerApi(createApi(recent))
+  const sessions = new SessionStore(join(app.getPath('userData'), 'sessions'))
+  registerApi(createApi(recent, sessions))
 
   createWindow()
 

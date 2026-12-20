@@ -168,4 +168,60 @@ describe('RecentProjects', () => {
       expect(await recent.reopen(gone)).toBeNull()
     })
   })
+
+  describe('closed paths', () => {
+    it('keeps the paths closed to the agents, with their reasons, through the file', async () => {
+      const shop = await folder('shop')
+      await recent.add(shop)
+      expect(await recent.closed(shop)).toEqual([])
+
+      const kept = await recent.setClosed(shop, [
+        { path: '.env', why: '  the keys of the shop  ' },
+        { path: 'app\\keys/' },
+        { path: './notes.md', why: ' ' }
+      ])
+      expect(kept).toEqual([
+        { path: '.env', why: 'the keys of the shop' },
+        { path: 'app/keys' },
+        { path: 'notes.md' }
+      ])
+      expect(await new RecentProjects(join(home, 'data', 'projects.json')).closed(shop)).toEqual(
+        kept
+      )
+      // Opened again, the project keeps them.
+      await recent.add(shop)
+      expect(await recent.closed(shop)).toEqual(kept)
+    })
+
+    it('keeps each path once, and none inside a folder closed already', async () => {
+      const shop = await folder('shop')
+      await recent.add(shop)
+      expect(
+        await recent.setClosed(shop, [
+          { path: 'app/keys/a.pem' },
+          { path: 'app' },
+          { path: 'app', why: 'old' },
+          { path: 'application' }
+        ])
+      ).toEqual([{ path: 'app', why: 'old' }, { path: 'application' }])
+    })
+
+    it('refuses a path outside the project, and a project not in the list', async () => {
+      const shop = await folder('shop')
+      await recent.add(shop)
+      await expect(recent.setClosed(shop, [{ path: '../other' }])).rejects.toThrow(
+        'is not a path inside the project'
+      )
+      await expect(recent.setClosed(shop, [{ path: '.' }])).rejects.toThrow()
+      expect(await recent.setClosed(await folder('other'), [{ path: 'a' }])).toBeNull()
+    })
+
+    it('opens everything again with an empty list', async () => {
+      const shop = await folder('shop')
+      await recent.add(shop)
+      await recent.setClosed(shop, [{ path: '.env' }])
+      expect(await recent.setClosed(shop, [])).toEqual([])
+      expect(await recent.closed(shop)).toEqual([])
+    })
+  })
 })

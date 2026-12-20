@@ -24,11 +24,14 @@ export function AgentFields({
   catalog,
   value,
   onChange,
+  inline = false,
   className
 }: {
   catalog: AgentCatalog
   value: AgentChoice
   onChange: (choice: AgentChoice) => void
+  /** In one row of small fields, as in the bar above an agent's chat. */
+  inline?: boolean
   className?: string
 }): React.JSX.Element {
   const id = useId()
@@ -71,7 +74,7 @@ export function AgentFields({
     },
     {
       key: 'mode',
-      label: 'Permission mode',
+      label: inline ? 'Mode' : 'Permission mode',
       value: value.mode,
       choices: catalog.modes.map((mode) => ({ value: mode.id, label: mode.label })),
       pick: (next) => ({ ...value, mode: next })
@@ -79,19 +82,40 @@ export function AgentFields({
   ]
 
   return (
-    <div className={cn('flex flex-wrap gap-4', className)}>
+    <div
+      className={cn(
+        'flex',
+        inline ? 'items-center gap-3 overflow-x-auto' : 'flex-wrap gap-4',
+        className
+      )}
+    >
       {fields
         .filter((field) => field.choices.length > 0 || field.waiting !== undefined)
         .map((field) => (
-          // Each field takes an even share of the line.
-          <div key={field.key} className="flex min-w-44 flex-1 flex-col gap-2">
-            <Label htmlFor={`${id}-${field.key}`}>{field.label}</Label>
+          <div
+            key={field.key}
+            className={cn(
+              'flex gap-2',
+              // In a form each field takes an even share of the line.
+              inline ? 'shrink-0 items-center' : 'min-w-44 flex-1 flex-col'
+            )}
+          >
+            <Label
+              htmlFor={`${id}-${field.key}`}
+              className={cn(inline && 'text-xs text-muted-foreground')}
+            >
+              {field.label}
+            </Label>
             <Select
               value={field.value}
               disabled={field.waiting !== undefined}
               onValueChange={(next) => next !== field.value && onChange(field.pick(next))}
             >
-              <SelectTrigger id={`${id}-${field.key}`} className="w-full">
+              <SelectTrigger
+                id={`${id}-${field.key}`}
+                size={inline ? 'sm' : 'default'}
+                className={cn(!inline && 'w-full')}
+              >
                 <SelectValue placeholder={field.waiting ?? 'Choose…'} />
               </SelectTrigger>
               <SelectContent>

@@ -1,0 +1,251 @@
+import { execFileSync } from 'child_process'
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
+import { homedir } from 'os'
+import { delimiter, dirname, isAbsolute, join } from 'path'
+import type { ClosedPath } from '../../shared/api'
+import {
+  fenced,
+  personalRoots,
+  toolFolders,
+  within,
+  type Closed,
+  type Fence,
+  type Opening
+} from './rules'
+
+// The fence of rules.ts, with the facts of this machine: where the home
+// folder is, where a CLI keeps its files, and which sandbox the system has.
+
+/** A file or a folder that a CLI keeps in the home folder. */
+interface Own {
+  /** From the home folder. */
+  path: string
+  write: boolean
+  prefix?: boolean
+}
+
+/** What a CLI needs outside the project, besides its program and the tools on the PATH. */
+export interface Needs {
+  own: Own[]
+  /** A variable of the environment that moves its folder elsewhere: that folder opens too. */
+  moved?: string
+  /** Whether it keeps its login in the keychain of the system: the one of macOS, the Secret Service of Linux. */
+  keychain: (machine: Machine) => boolean
+}
+
+/**
+ * Codex keeps its login in a file, unless its settings say the keychain.
+ * https://learn.chatgpt.com/docs/auth
+ */
+function codexKeyring({ read, home }: Machine): boolean {
+  const settings = read(join(home, '.codex', 'config.toml')) ?? ''
+  return /^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"/m.test(settings)
+}
+
+/** What each CLI needs, from its own documentation and from trying it. */
+export const NEEDS: Record<string, Needs> = {
+  // https://code.claude.com/docs/en/claude-directory: its settings, conversations and account.
+  // The login is in the keychain on macOS, in ~/.claude on Linux.
+  claude: {
+    own: [
+      { path: '.claude', write: true },
+      { path: '.claude.json', write: true, prefix: true },
+      { path: '.config/anthropic', write: false }
+    ],
+    moved: 'CLAUDE_CONFIG_DIR',
+    keychain: ({ platform }) => platform === 'darwin'
+  },
+  // https://learn.chatgpt.com/docs/config-file/environment-variables: all of it in ~/.codex.
+  codex: {
+    own: [
+      { path: '.codex', write: true },
+      { path: '.agents', write: false }
+    ],
+    moved: 'CODEX_HOME',
+    keychain: codexKeyring
+  },
+  // https://antigravity.google/docs/settings: its settings in ~/.gemini; its login only in the keychain.
+  agy: {
+    own: [{ path: '.gemini', write: true }],
+    keychain: () => true
+  },
+  // Its settings, login, runtime and conversations, all in ~/.grok.
+  grok: {
+    own: [{ path: '.grok', write: true }],
+    keychain: () => false
+  }
+}
+
+/** The facts of the machine that a fence needs; the tests give their own. */
+export interface Machine {
+  platform: NodeJS.Platform
+  home: string
+  /** The path as the system sees it, behind every link. A path that is not there stays as it is. */
+  real: (path: string) => string
+  /** Whether a path is a folder; undefined when it is not there. */
+  isFolder: (path: string) => boolean | undefined
+  /** The words of a file; undefined when it cannot be read. */
+  read: (file: string) => string | undefined
+}
+
+function real(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+function isFolder(path: string): boolean | undefined {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return undefined
+  }
+}
+
+function read(file: string): string | undefined {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
+/** This machine. */
+export const here = (): Machine => ({
+  platform: process.platform,
+  home: real(homedir()),
+  real,
+  isFolder,
+  read
+})
+
+/**
+ * The fence of one agent of a CLI in its project. `programs` are what the app
+ * starts; `env` is the environment it gives them, with the PATH they use.
+ */
+export function buildFence(
+  project: string,
+  closedPaths: ClosedPath[],
+  needs: Needs,
+  programs: string[],
+  env: NodeJS.ProcessEnv,
+  machine: Machine = here()
+): Fence {
+  const { platform, home } = machine
+  const roots = personalRoots(platform, home)
+  const root = machine.real(project)
+  const open = new Map<string, Opening>()
+  const add = (path: string, write: boolean, prefix?: boolean): void => {
+    const full = machine.real(path)
+    const before = open.get(full)
+    open.set(full, {
+      path: full,
+      write: write || before?.write === true,
+      ...(prefix || before?.prefix ? { prefix: true } : {})
+    })
+  }
+  for (const own of needs.own) add(join(home, own.path), own.write, own.prefix)
+  const moved = needs.moved === undefined ? undefined : env[needs.moved]
+  if (moved !== undefined && isAbsolute(moved)) add(moved, true)
+  // Git reads who the user is.
+  for (const path of ['.gitconfig', '.config/git']) add(join(home, path), false)
+  const keychain = needs.keychain(machine)
+  // The keychain of macOS reads its files: it writes through them too, so they stay read-only and
+  // a CLI that cannot write its login there keeps it in its own folder.
+  if (keychain && platform === 'darwin') add(join(home, 'Library/Keychains'), false)
+  for (const program of programs) {
+    const found = machine.real(program)
+    // The folder of the program: what it loads lies beside it.
+    if (roots.some((one) => within(one, found))) add(dirname(found), false)
+  }
+  for (const folder of toolFolders(env.PATH ?? '', home, roots)) add(folder, false)
+  open.delete(home)
+
+  const closed: Closed[] = closedPaths
+    .map((one) => {
+      const full = machine.real(join(root, one.path))
+      // Not there yet: closed as a file, for the day it is.
+      return { path: full, dir: machine.isFolder(full) === true }
+    })
+    // A closed path that lies outside the project is no path of the project.
+    .filter((one) => within(root, one.path) && one.path !== root)
+
+  const sockets: Closed[] = []
+  const agent = env.SSH_AUTH_SOCK
+  if (agent !== undefined && isAbsolute(agent))
+    sockets.push({ path: machine.real(agent), dir: false })
+  // On Linux the Secret Service and the other sockets of the user are in the folder of its session.
+  const runtime = env.XDG_RUNTIME_DIR
+  if (platform === 'linux' && !keychain && runtime !== undefined && isAbsolute(runtime)) {
+    sockets.push({ path: machine.real(runtime), dir: true })
+  }
+
+  return {
+    project: root,
+    closed,
+    open: [...open.values()].filter((one) => !within(root, one.path)),
+    roots,
+    sockets,
+    keychain
+  }
+}
+
+/** Where a program on the PATH is. Undefined when it is not installed. */
+function whereIs(binary: string, path: string): string | undefined {
+  for (const dir of path.split(delimiter)) {
+    if (dir !== '' && existsSync(join(dir, binary))) return join(dir, binary)
+  }
+  return undefined
+}
+
+let linuxTool: { found: string | undefined } | undefined
+
+/**
+ * The sandbox of this system: the program that starts another inside a
+ * fence. Undefined where there is none, or where the system forbids what it
+ * needs: then nothing holds the agents to the fence.
+ */
+export function sandboxTool(platform = process.platform): string | undefined {
+  if (platform === 'darwin') {
+    return existsSync('/usr/bin/sandbox-exec') ? '/usr/bin/sandbox-exec' : undefined
+  }
+  if (platform !== 'linux') return undefined
+  if (linuxTool === undefined) {
+    const found = whereIs('bwrap', `${process.env.PATH ?? ''}${delimiter}/usr/bin${delimiter}/bin`)
+    let works = false
+    if (found !== undefined) {
+      try {
+        // Some systems have bwrap and forbid the namespaces it needs.
+        execFileSync(
+          found,
+          ['--dev-bind', '/', '/', '--unshare-pid', '--proc', '/proc', '--', 'true'],
+          { stdio: 'ignore', timeout: 5000 }
+        )
+        works = true
+      } catch {
+        works = false
+      }
+    }
+    linuxTool = { found: works ? found : undefined }
+  }
+  return linuxTool.found
+}
+
+/**
+ * The program to start, inside the fence. Without a fence, or on a system
+ * without a sandbox, the program as it is.
+ */
+export function insideFence(
+  fence: Fence | undefined,
+  file: string,
+  args: string[],
+  platform = process.platform
+): { file: string; args: string[] } {
+  const tool = sandboxTool(platform)
+  if (fence === undefined || tool === undefined) return { file, args }
+  // The sandbox starts the program by its real path: a link may lead through a closed folder.
+  const wrapped = fenced(platform, fence, real(file), args, existsSync)
+  return wrapped === undefined ? { file, args } : { file: tool, args: wrapped.args }
+}

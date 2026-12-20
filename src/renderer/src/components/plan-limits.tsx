@@ -1,6 +1,7 @@
 import type { Usage, UsageWindow } from '@shared/api'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { leftText, LOW_LEFT, titleOf, untilText } from '@/lib/limits'
 import { cn } from '@/lib/utils'
 
@@ -69,6 +70,49 @@ export function PlanLimits({
                 low && '*:data-[slot=progress-indicator]:bg-destructive'
               )}
             />
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/** The windows of an agent's plan in one line, as above its chat: what is left of each. */
+export function PlanLimitsLine({
+  usage,
+  title
+}: {
+  usage: Usage
+  /** The agent's name. */
+  title: string
+}): React.JSX.Element | null {
+  if (usage.windows.length === 0) return null
+  return (
+    <ul
+      className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground"
+      aria-label={`Plan limits of ${title}`}
+    >
+      <li className="font-medium text-foreground">Plan left</li>
+      {usage.windows.map((window) => {
+        const name = titleOf(window.label)
+        const reset = resetText(window)
+        const item = (
+          <span className={cn(leftOf(window) < LOW_LEFT && 'font-medium text-destructive')}>
+            {name}: {leftText(leftOf(window)).replace(' left', '')}
+          </span>
+        )
+        return (
+          <li key={name}>
+            {reset === undefined ? (
+              item
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}>{item}</span>
+                </TooltipTrigger>
+                <TooltipContent>{reset}</TooltipContent>
+              </Tooltip>
+            )}
           </li>
         )
       })}

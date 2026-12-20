@@ -1,6 +1,6 @@
 import { mkdir, readFile, stat, writeFile } from 'fs/promises'
 import { basename, dirname } from 'path'
-import type { Project } from '../shared/api'
+import type { ClosedPath, Project } from '../shared/api'
 
 /** How many projects the list keeps. */
 export const MAX_RECENT = 10
@@ -8,10 +8,14 @@ export const MAX_RECENT = 10
 /** The longest name the user can give a project. */
 export const MAX_NAME = 60
 
-/** A project as the file keeps it: its folder, and the name the user gave it, if any. */
+/** The longest reason the user can give for a closed path. */
+export const MAX_WHY = 200
+
+/** A project as the file keeps it: its folder, the name the user gave it, and what it closed. */
 interface Entry {
   path: string
   name?: string
+  closed?: ClosedPath[]
 }
 
 /**
@@ -62,6 +66,39 @@ export class RecentProjects {
     return projectOf(entry)
   }
 
+  /** The paths of a project closed to the agents. None for a path not in the list. */
+  async closed(path: string): Promise<ClosedPath[]> {
+    return (await this.read()).find((one) => one.path === path)?.closed ?? []
+  }
+
+  /**
+   * Closes these paths of a project to the agents, in place of the ones
+   * before: each once, and none inside a folder closed already. Null for a
+   * path not in the list.
+   */
+  async setClosed(path: string, closed: ClosedPath[]): Promise<ClosedPath[] | null> {
+    const entries = await this.read()
+    const entry = entries.find((one) => one.path === path)
+    if (entry === undefined) return null
+    const clean = new Map<string, ClosedPath>()
+    for (const one of closed) {
+      const parts = one.path.split(/[\\/]/).filter((part) => part !== '' && part !== '.')
+      if (parts.length === 0 || parts.includes('..')) {
+        throw new Error(`“${one.path}” is not a path inside the project.`)
+      }
+      const why = one.why?.trim().slice(0, MAX_WHY)
+      const inside = parts.join('/')
+      clean.set(inside, why ? { path: inside, why } : { path: inside })
+    }
+    const kept = [...clean.values()].filter(
+      (one) => ![...clean.keys()].some((other) => one.path.startsWith(other + '/'))
+    )
+    if (kept.length === 0) delete entry.closed
+    else entry.closed = kept
+    await this.write(entries)
+    return kept
+  }
+
   /** Takes a project off the list. Its folder is not touched. Returns the list left. */
   async remove(path: string): Promise<Project[]> {
     await this.write((await this.read()).filter((one) => one.path !== path))
@@ -90,8 +127,18 @@ function projectOf(entry: Entry): Project {
 
 function isEntry(value: unknown): value is Entry {
   if (typeof value !== 'object' || value === null) return false
-  const { path, name } = value as Record<string, unknown>
-  return typeof path === 'string' && (name === undefined || typeof name === 'string')
+  const { path, name, closed } = value as Record<string, unknown>
+  return (
+    typeof path === 'string' &&
+    (name === undefined || typeof name === 'string') &&
+    (closed === undefined || (Array.isArray(closed) && closed.every(isClosed)))
+  )
+}
+
+function isClosed(value: unknown): value is ClosedPath {
+  if (typeof value !== 'object' || value === null) return false
+  const { path, why } = value as Record<string, unknown>
+  return typeof path === 'string' && (why === undefined || typeof why === 'string')
 }
 
 async function isFolder(path: string): Promise<boolean> {

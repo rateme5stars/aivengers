@@ -9,6 +9,20 @@ export interface Project {
   path: string
 }
 
+/** A path of a project that the user closed to the agents. */
+export interface ClosedPath {
+  /** From the project folder, with "/" between the names. */
+  path: string
+  /** Why it is closed, in the user's words. */
+  why?: string
+}
+
+/** Whether this system holds the agents to the paths closed to them. */
+export interface FenceState {
+  enforced: boolean
+  platform: string
+}
+
 /** A file or a folder inside a project. */
 export interface FolderEntry {
   name: string
@@ -99,6 +113,9 @@ export interface AgentSetting {
   mode: string
 }
 
+/** What can change of an agent while the session runs. */
+export type AgentChange = Pick<AgentSetting, 'model' | 'effort' | 'mode'>
+
 /** What the form sends when the user presses Start session. */
 export interface StartRequest {
   project: Project
@@ -108,18 +125,104 @@ export interface StartRequest {
   agents: AgentSetting[]
 }
 
-/** A session that started. For now it lives in the window only, and no agent runs. */
+/**
+ * A session: each agent gets the goal, as the user wrote it, when it starts.
+ * It is kept when it closes, and goes only when the user deletes it.
+ */
 export interface Session {
+  id: string
   project: Project
   goal: string
+  /** The name the user gave it; without one, the first line of its goal names it. */
+  title?: string
   /** Each with the product name of its CLI. */
   agents: (AgentSetting & { title: string })[]
   /** When it started, as an ISO time. */
   startedAt: string
 }
 
+/** A kept session, as the list of a project shows it. */
+export interface SessionInfo {
+  id: string
+  /** Its name: the one the user gave it, or the first line of its goal. */
+  title: string
+  goal: string
+  /** Each with the product name of its CLI. */
+  agents: { brand: string; name: string; title: string }[]
+  startedAt: string
+  /** When something last happened in it, as an ISO time. */
+  updatedAt: string
+}
+
 /** The session, or every reason it could not start, in words for the user. */
 export type StartResult = { session: Session } | { problems: string[] }
+
+/** One thing an agent was given or did, in the order it came. */
+export type Activity =
+  /** A message the user sent it. */
+  | { kind: 'sent'; text: string }
+  /** What it wrote. */
+  | { kind: 'text'; text: string }
+  /** A tool it called, with what it was called on: a file, a command… */
+  | { kind: 'tool'; tool: string; detail: string; toolId?: string }
+  /** The end of a tool call, and whether it failed. */
+  | { kind: 'tool_done'; toolId: string; failed: boolean }
+  /** What the agent's CLI asked the user's permission for, and the user refused. */
+  | { kind: 'refused'; tool: string; detail: string }
+  /** What went wrong. */
+  | { kind: 'error'; text: string }
+  /** The end of a turn: the agent waits for the next message. */
+  | { kind: 'turn_end' }
+
+/** What an agent's CLI asks the user's permission for, while its turn waits. */
+export interface PermissionAsk {
+  tool: string
+  /** What it works on, in one line. */
+  detail: string
+  /** The whole command, when it would run one. */
+  command?: string
+  /** The files or folders it would work on. */
+  paths?: string[]
+}
+
+/** A permission an agent waits for: the user allows or refuses it by its id. */
+export interface PermissionRequest extends PermissionAsk {
+  id: string
+}
+
+/** Whether an agent waits for a message or works on one. */
+export type AgentStatus = 'waiting' | 'working'
+
+/** One agent of the running session, as the window shows it. */
+export interface AgentView {
+  status: AgentStatus
+  activity: Activity[]
+  /** Its model, effort and mode now: the user may change them while it runs. */
+  setting: AgentChange
+  /**
+   * The id its CLI gives the conversation, once the CLI tells it: the user can
+   * go on with it in a terminal, e.g. `claude --resume <id>` in the project folder.
+   */
+  sessionId?: string
+  /** What it asks the user's permission for, the first asked first; none when absent. */
+  permissions?: PermissionRequest[]
+}
+
+/** What the window shows of the running session: each agent, by its name. */
+export interface SessionSnapshot {
+  /** Grows with each snapshot: of two snapshots, the one with the larger number is newer. */
+  version: number
+  agents: Record<string, AgentView>
+}
+
+/** The channel on which the main process sends each new snapshot of the session. */
+export const SNAPSHOT_CHANNEL = 'session:snapshot'
+
+/** What the main process tells the window without being asked. */
+export interface ApiEvents {
+  /** Calls `listener` with each new snapshot of the session; returns how to stop. */
+  onSnapshot(listener: (snapshot: SessionSnapshot) => void): () => void
+}
 
 export interface Api {
   /** Asks the user for a folder and opens it. Null when the user cancels. */
@@ -134,12 +237,48 @@ export interface Api {
   removeProject(path: string): Promise<Project[]>
   /** The entries of a folder of an open project; the empty path is the project folder. */
   listFolder(project: string, path: string): Promise<FolderEntry[]>
+  /** The paths of a project that the agents cannot reach. */
+  closedPaths(project: string): Promise<ClosedPath[]>
+  /**
+   * Closes these paths of a project to the agents, in place of the ones
+   * before. An agent that runs keeps its fence until its CLI starts again.
+   */
+  setClosedPaths(project: string, closed: ClosedPath[]): Promise<ClosedPath[]>
+  /** Whether this system holds the agents to the paths closed to them. */
+  fenceState(): Promise<FenceState>
   /** The agents, and whether the CLI of each one is installed on this computer. */
   agents(): Promise<AgentRef[]>
   /** What the CLI of an agent offers: its models, its modes and the usage of the plan. */
   catalog(name: string): Promise<AgentCatalog>
   /** Checks again what a session needs, then starts it. */
   startSession(request: StartRequest): Promise<StartResult>
+  /**
+   * Sends a message to one agent of the session, by its name: it answers in a
+   * turn of its own. Returns once the message is on its way; the snapshots
+   * show the turn.
+   */
+  say(agent: string, text: string): Promise<void>
+  /** Stops the turn an agent is in. */
+  stopAgent(agent: string): Promise<void>
+  /** Changes the model, effort or mode of an agent; its next turn runs with them. */
+  configureAgent(agent: string, change: AgentChange): Promise<void>
+  /** Allows or refuses what an agent asks permission for, by the id of its request. */
+  answerPermission(agent: string, id: string, allow: boolean): Promise<void>
+  /** The running session as it is now; null when none runs. */
+  snapshot(): Promise<SessionSnapshot | null>
+  /** Ends the session: the CLI of every agent stops. The session is kept. */
+  closeSession(): Promise<void>
+  /** The kept sessions of a project, the most recent first. */
+  listSessions(project: string): Promise<SessionInfo[]>
+  /** Opens a kept session again: each agent goes on with its conversation. */
+  openSession(id: string): Promise<Session>
+  /** Names a kept session; an empty name goes back to the first line of its goal. */
+  renameSession(id: string, title: string): Promise<SessionInfo>
+  /**
+   * Deletes a kept session, and the conversation each of its agents has in
+   * its own CLI. Nothing is deleted from the project folder.
+   */
+  deleteSession(id: string): Promise<void>
 }
 
 // Types vanish when the code is built, so the names are listed once more for
@@ -151,9 +290,22 @@ const METHODS: Record<keyof Api, true> = {
   renameProject: true,
   removeProject: true,
   listFolder: true,
+  closedPaths: true,
+  setClosedPaths: true,
+  fenceState: true,
   agents: true,
   catalog: true,
-  startSession: true
+  startSession: true,
+  say: true,
+  stopAgent: true,
+  configureAgent: true,
+  answerPermission: true,
+  snapshot: true,
+  closeSession: true,
+  listSessions: true,
+  openSession: true,
+  renameSession: true,
+  deleteSession: true
 }
 
 export const API_METHODS = Object.keys(METHODS) as (keyof Api)[]

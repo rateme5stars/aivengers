@@ -1,4 +1,5 @@
-import type { ModelOption, Usage, UsageWindow } from '../../../shared/api'
+import type { ModelOption, ModeOption, Usage, UsageWindow } from '../../../shared/api'
+import { sandboxTool } from '../../fence/machine'
 import type { Located } from '../agents'
 import { flagValues } from '../help-values'
 import { readHelp, run } from '../run'
@@ -82,6 +83,19 @@ export function agyUsage(output: string): Usage {
   return { windows }
 }
 
+/**
+ * The modes of Antigravity that an agent can run in. Its Auto mode runs each
+ * command in a sandbox of its own, which cannot start inside the fence of the
+ * app on macOS: there it is not offered.
+ */
+export function agyModes(
+  values: string[],
+  fenced = process.platform === 'darwin' && sandboxTool() !== undefined
+): ModeOption[] {
+  const modes = modesOf(values, '--mode')
+  return fenced ? modes.filter((mode) => mode.id !== 'auto') : modes
+}
+
 export function readAgy(located: Located): Promise<Catalog> {
   const help = readHelp(located)
   // Without its help, the models still come, each effort as a model of its own.
@@ -90,7 +104,7 @@ export function readAgy(located: Located): Promise<Catalog> {
     models: Promise.all([run(located, ['models']), efforts]).then(([output, names]) =>
       agyModels(output, names)
     ),
-    modes: help.then((text) => modesOf(flagValues(text, '--mode'), '--mode')),
+    modes: help.then((text) => agyModes(flagValues(text, '--mode'))),
     usage: run(located, ['usage', '--json']).then(agyUsage)
   })
 }

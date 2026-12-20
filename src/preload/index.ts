@@ -1,7 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { API_METHODS, channelOf, type Api } from '../shared/api'
+import {
+  API_METHODS,
+  channelOf,
+  SNAPSHOT_CHANNEL,
+  type Api,
+  type ApiEvents,
+  type SessionSnapshot
+} from '../shared/api'
 
-// The bridge: each method of the API becomes a request to the main process.
+// The bridge: each method of the API becomes a request to the main process,
+// and what the main process sends unasked reaches the listeners of the page.
 // Nothing else of Electron or Node reaches the page.
 const api = Object.fromEntries(
   API_METHODS.map((method) => [
@@ -10,4 +18,13 @@ const api = Object.fromEntries(
   ])
 ) as unknown as Api
 
-contextBridge.exposeInMainWorld('api', api)
+const events: ApiEvents = {
+  onSnapshot(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: SessionSnapshot): void =>
+      listener(snapshot)
+    ipcRenderer.on(SNAPSHOT_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(SNAPSHOT_CHANNEL, handler)
+  }
+}
+
+contextBridge.exposeInMainWorld('api', { ...api, ...events })

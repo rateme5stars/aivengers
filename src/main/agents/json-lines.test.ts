@@ -30,12 +30,16 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
 console.log('starting up')
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line)
+  if (message.method === 'ask') send({ id: 'q1', method: 'session/request_permission', params: { what: 'rm' } })
+  if (message.id === 'q1') send({ method: 'answered', params: message })
   if (message.method === 'echo') {
     send({ method: 'progress', params: {} })
     send({ id: 99, method: 'fs/read', params: {} })
     send({ id: message.id, result: { got: message.params, versioned: message.jsonrpc === '2.0' } })
   }
   if (message.method === 'fail') send({ id: message.id, error: { code: 1, message: 'Not signed in' } })
+  if (message.method === 'pay') send({ id: message.id, error: { code: -32603, message: 'Internal error', data: { message: 'API error (status 402 Payment Required)', http_status: 402 } } })
+  if (message.method === 'mode') send({ id: message.id, error: { code: -32602, message: 'Invalid params', data: 'unknown mode id: x' } })
   if (message.method === 'stop') { process.stderr.write('Error: it broke\\n'); process.exit(1) }
   if (message.error) send({ id: 0, result: { refused: message.error.message } })
 })
@@ -66,11 +70,57 @@ describe('JsonLines', () => {
     server.close()
   })
 
-  it('rejects with what the CLI wrote when it stops before answering', async () => {
+  it('rejects with the reason the CLI gives under a general error', async () => {
+    const { located, file } = await cli(SERVER)
+    const agent = JsonLines.start(located, [file], true)
+
+    await expect(agent.request('pay', {})).rejects.toThrow(
+      /^Internal error: API error \(status 402 Payment Required\)$/
+    )
+    await expect(agent.request('mode', {})).rejects.toThrow(/^Invalid params: unknown mode id: x$/)
+    agent.close()
+  })
+
+  it('rejects with what the CLI wrote when it stops before answering, and tells who listens', async () => {
     const { located, file } = await cli(SERVER)
     const server = JsonLines.start(located, [file], false)
+    const ended = new Promise<Error>((done) => server.onEnd(done))
 
     await expect(server.request('stop', {})).rejects.toThrow('Error: it broke')
+    expect((await ended).message).toBe('Error: it broke')
+  })
+
+  it('hears what the CLI tells unasked, and answers what it asks', async () => {
+    const { located, file } = await cli(SERVER)
+    const agent = JsonLines.start(located, [file], true)
+    const heard: [string, unknown][] = []
+    const answered = new Promise((done) =>
+      agent.onNotification((method, params) => {
+        heard.push([method, params])
+        if (method === 'answered') done(params)
+      })
+    )
+    agent.onRequest((method, params) => ({ method, params, allow: false }))
+
+    agent.notify('ask')
+
+    expect(await answered).toEqual({
+      jsonrpc: '2.0',
+      id: 'q1',
+      result: { method: 'session/request_permission', params: { what: 'rm' }, allow: false }
+    })
+    agent.close()
+  })
+
+  it('starts the CLI in the folder it is given', async () => {
+    const { located, file } = await cli(`
+      process.stdout.write(JSON.stringify({ id: 1, result: process.cwd() }) + '\\n')
+      setInterval(() => {}, 1000)
+    `)
+    const server = JsonLines.start(located, [file], false, folder)
+
+    expect(await server.request('where', {})).toBe(folder)
+    server.close()
   })
 })
 
@@ -83,12 +133,27 @@ describe('run and readHelp', () => {
     return { file, env: process.env }
   }
 
-  it("rejects with the CLI's first words when it fails", async () => {
+  it("rejects with the CLI's words of the error when it fails", async () => {
     const located = await shellCli(
-      'echo >&2; echo "Error: not signed in" >&2; echo more >&2; exit 2'
+      'echo >&2; echo "Error: not signed in" >&2; echo "Run tool --help" >&2; exit 2'
     )
 
-    await expect(run(located, ['usage'])).rejects.toThrow('Error: not signed in')
+    await expect(run(located, ['usage'])).rejects.toThrow(/^Error: not signed in$/)
+  })
+
+  it('gives the error, not what the CLI said it was doing first', async () => {
+    const said = await shellCli(
+      'echo "Fetching available models..." >&2; echo "connection reset" >&2; exit 1'
+    )
+    await expect(run(said, ['models'])).rejects.toThrow(/^connection reset$/)
+  })
+
+  it('says the CLI took too long when its time is up', async () => {
+    const slow = await shellCli('echo "Fetching available models..." >&2; sleep 5')
+
+    await expect(run(slow, ['models'], 300)).rejects.toThrow(
+      /^“tool models” did not finish within 0.3 s\.$/
+    )
   })
 
   it('gives what the CLI printed when it succeeds', async () => {

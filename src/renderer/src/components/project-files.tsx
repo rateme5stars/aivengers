@@ -12,12 +12,18 @@ import {
   FileTerminal,
   FileText,
   Folder,
+  FolderLock,
   FolderOpen,
+  ShieldAlert,
   type LucideIcon
 } from 'lucide-react'
-import type { FolderEntry } from '@shared/api'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import type { ClosedPath, FenceState, FolderEntry } from '@shared/api'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { errorText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
 /** A folder shows this many entries: a folder of packages can hold tens of thousands. */
@@ -48,6 +54,14 @@ function fileIcon(name: string): LucideIcon {
   return BY_EXTENSION.find(([, extensions]) => extensions.includes(extension))?.[0] ?? File
 }
 
+/** Errors that nobody shows. */
+const UNHEARD = (): void => {}
+
+/** The closed path that holds `path`: itself, or a folder above it. */
+function holder(closed: ClosedPath[], path: string): ClosedPath | undefined {
+  return closed.find((one) => one.path === path || path.startsWith(one.path + '/'))
+}
+
 /** A line under a folder that says what it holds instead of entries. */
 function Note({
   depth,
@@ -66,24 +80,45 @@ function Note({
   )
 }
 
-function Row({
-  entry,
-  depth,
-  open,
-  folders,
-  onToggle
-}: {
-  entry: FolderEntry
-  depth: number
+/** What a row does with the paths: open a folder, close a path to the agents, say why. */
+interface RowWays {
+  closed: ClosedPath[]
   open: Set<string>
   folders: Record<string, FolderEntry[] | undefined>
   onToggle: (path: string) => void
+  onClose: (path: string, close: boolean) => void
+  onWhy: (path: string, why: string) => void
+}
+
+function Row({
+  entry,
+  depth,
+  ways
+}: {
+  entry: FolderEntry
+  depth: number
+  ways: RowWays
 }): React.JSX.Element {
+  const { closed, open, folders, onToggle, onClose, onWhy } = ways
+  const by = holder(closed, entry.path)
+  const own = by?.path === entry.path
   const expanded = open.has(entry.path)
-  const icon = createElement(entry.dir ? (expanded ? FolderOpen : Folder) : fileIcon(entry.name), {
-    'aria-hidden': true,
-    className: cn('size-4 shrink-0', entry.dir ? 'text-primary' : 'text-muted-foreground')
-  })
+  const icon = createElement(
+    entry.dir
+      ? by !== undefined
+        ? FolderLock
+        : expanded
+          ? FolderOpen
+          : Folder
+      : fileIcon(entry.name),
+    {
+      'aria-hidden': true,
+      className: cn(
+        'size-4 shrink-0',
+        entry.dir && by === undefined ? 'text-primary' : 'text-muted-foreground'
+      )
+    }
+  )
   const inside = folders[entry.path]
   return (
     <li>
@@ -104,10 +139,39 @@ function Row({
         ) : (
           <span className="size-6 shrink-0" />
         )}
+        <Checkbox
+          aria-label={`Close ${entry.path} to the agents`}
+          checked={by !== undefined}
+          // A path inside a closed folder is closed with it.
+          disabled={by !== undefined && !own}
+          onCheckedChange={(checked) => onClose(entry.path, checked === true)}
+        />
         {icon}
-        <span className="min-w-0 shrink-[2] truncate text-sm" title={entry.path}>
+        <span
+          className={cn(
+            'min-w-0 shrink-[2] truncate text-sm',
+            by !== undefined && 'text-muted-foreground line-through'
+          )}
+          title={entry.path}
+        >
           {entry.name}
         </span>
+        {own && (
+          <Input
+            aria-label={`Why ${entry.path} is closed (optional)`}
+            placeholder="Why (optional)"
+            defaultValue={by.why ?? ''}
+            maxLength={200}
+            className="ml-auto h-7 w-0 min-w-32 flex-[1_1_8rem] text-sm"
+            onBlur={(event) => {
+              if (event.target.value.trim() !== (by.why ?? ''))
+                onWhy(entry.path, event.target.value)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur()
+            }}
+          />
+        )}
       </div>
       {entry.dir && expanded && (
         <ul>
@@ -118,17 +182,13 @@ function Row({
           ) : (
             <>
               {inside.slice(0, MAX_ENTRIES).map((child) => (
-                <Row
-                  key={child.path}
-                  entry={child}
-                  depth={depth + 1}
-                  open={open}
-                  folders={folders}
-                  onToggle={onToggle}
-                />
+                <Row key={child.path} entry={child} depth={depth + 1} ways={ways} />
               ))}
               {inside.length > MAX_ENTRIES && (
-                <Note depth={depth + 1}>{inside.length - MAX_ENTRIES} more are not shown.</Note>
+                <Note depth={depth + 1}>
+                  {inside.length - MAX_ENTRIES} more are not shown. Close the folder to close them
+                  all.
+                </Note>
               )}
             </>
           )}
@@ -139,12 +199,22 @@ function Row({
 }
 
 /**
- * The files of the project as a tree. A folder is read when it is opened.
- * Give it the project folder as its key: another project is another tree.
+ * The files of the project as a tree; a folder is read when it is opened.
+ * What the user ticks is closed to every agent: the system keeps it from
+ * them where it has a sandbox. Give it the project folder as its key:
+ * another project is another tree.
  */
-export function ProjectFiles({ dir }: { dir: string }): React.JSX.Element {
+export function ProjectFiles({
+  dir,
+  onError = UNHEARD
+}: {
+  dir: string
+  onError?: (message: string) => void
+}): React.JSX.Element {
   const [children, setChildren] = useState<Record<string, FolderEntry[] | undefined>>({})
   const [open, setOpen] = useState<Set<string>>(new Set())
+  const [closed, setClosed] = useState<ClosedPath[]>([])
+  const [fence, setFence] = useState<FenceState>()
 
   const read = useCallback(
     (path: string) => {
@@ -159,13 +229,79 @@ export function ProjectFiles({ dir }: { dir: string }): React.JSX.Element {
 
   useEffect(() => {
     read('')
-  }, [read])
+    window.api
+      .closedPaths(dir)
+      .then(setClosed)
+      .catch((error: unknown) => onError(errorText(error)))
+    window.api
+      .fenceState()
+      .then(setFence)
+      .catch(() => undefined)
+  }, [dir, read, onError])
+
+  /** Keeps the paths the user closed; shown at once, and back as they were if they cannot be kept. */
+  const save = (next: ClosedPath[]): void => {
+    const before = closed
+    setClosed(next)
+    window.api
+      .setClosedPaths(dir, next)
+      .then(setClosed)
+      .catch((error: unknown) => {
+        setClosed(before)
+        onError(errorText(error))
+      })
+  }
+
+  const ways: RowWays = {
+    closed,
+    open,
+    folders: children,
+    onToggle: (path) => {
+      const next = new Set(open)
+      if (next.has(path)) next.delete(path)
+      else {
+        next.add(path)
+        if (children[path] === undefined) read(path)
+      }
+      setOpen(next)
+    },
+    onClose: (path, close) =>
+      save(
+        close
+          ? // What lies inside is closed with the folder: its own entries go.
+            [...closed.filter((one) => !one.path.startsWith(path + '/')), { path }]
+          : closed.filter((one) => one.path !== path)
+      ),
+    onWhy: (path, why) =>
+      save(
+        closed.map((one) =>
+          one.path !== path ? one : why.trim() === '' ? { path } : { path, why: why.trim() }
+        )
+      )
+  }
 
   const root = children['']
   return (
     <Card>
       <CardHeader>
-        <CardTitle>The files of the project</CardTitle>
+        <CardTitle className="flex flex-wrap items-center gap-2">
+          What the agents cannot read
+          {closed.length > 0 && <Badge variant="secondary">{closed.length} closed</Badge>}
+          {fence?.enforced === false && (
+            <Badge variant="outline" className="tone tone-warn">
+              <ShieldAlert data-icon="inline-start" />
+              Nothing holds the agents to it
+            </Badge>
+          )}
+        </CardTitle>
+        {/* Only a system that cannot hold the agents to the list needs words here. */}
+        {fence?.enforced === false && (
+          <CardDescription>
+            {fence.platform === 'linux'
+              ? 'This system has no working bubblewrap (the "bwrap" command), so nothing holds the agents to it: install it to make the limit hold.'
+              : 'This system has no sandbox that the app can use, so nothing holds the agents to it.'}
+          </CardDescription>
+        )}
       </CardHeader>
       <CardContent>
         {/* The limit is on the part that scrolls: on the frame alone, the list runs out of it. */}
@@ -177,22 +313,7 @@ export function ProjectFiles({ dir }: { dir: string }): React.JSX.Element {
           ) : (
             <ul aria-label="The files of the project" className="p-1">
               {root.slice(0, MAX_ENTRIES).map((entry) => (
-                <Row
-                  key={entry.path}
-                  entry={entry}
-                  depth={0}
-                  open={open}
-                  folders={children}
-                  onToggle={(path) => {
-                    const next = new Set(open)
-                    if (next.has(path)) next.delete(path)
-                    else {
-                      next.add(path)
-                      if (children[path] === undefined) read(path)
-                    }
-                    setOpen(next)
-                  }}
-                />
+                <Row key={entry.path} entry={entry} depth={0} ways={ways} />
               ))}
             </ul>
           )}

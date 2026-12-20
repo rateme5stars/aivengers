@@ -28,7 +28,7 @@ function answer(api: Partial<Api>): Api {
     catalog: vi.fn(async () => CATALOG),
     ...api
   } as unknown as Api
-  window.api = full
+  window.api = full as Window['api']
   return full
 }
 

@@ -1,11 +1,12 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
-import type { Session } from '@shared/api'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Activity, AgentCatalog, AgentView, Session, SessionSnapshot } from '@shared/api'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { SessionScreen } from './session-screen'
 
 const session: Session = {
+  id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
   project: { name: 'my-site', path: '/work/my-site' },
   goal: 'A shop that sells tea.\nIn two languages.',
   agents: [
@@ -21,10 +22,62 @@ const session: Session = {
   startedAt: '2026-12-19T12:00:00Z'
 }
 
+const CATALOG: AgentCatalog = {
+  name: 'claude',
+  models: [
+    { id: 'opus', label: 'Opus', efforts: ['low', 'high'], defaultEffort: 'high' },
+    { id: 'haiku', label: 'Haiku', efforts: [] }
+  ],
+  modes: [{ id: 'plan', label: 'plan' }],
+  usage: { windows: [{ label: '5 hours', usedPercent: 13 }] },
+  problems: {}
+}
+
+/** Gives the screen a snapshot, as the main process would. */
+let push: (snapshot: SessionSnapshot) => void
+/** The number of the next snapshot. */
+let version = 1
+const api = {
+  onSnapshot: vi.fn((listener: (snapshot: SessionSnapshot) => void) => {
+    push = listener
+    return () => {}
+  }),
+  snapshot: vi.fn(async (): Promise<SessionSnapshot | null> => null),
+  say: vi.fn(async () => {}),
+  stopAgent: vi.fn(async () => {}),
+  configureAgent: vi.fn(async () => {}),
+  answerPermission: vi.fn(async () => {}),
+  catalog: vi.fn(async () => CATALOG),
+  closeSession: vi.fn(async () => {})
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  window.api = api as unknown as Window['api']
+})
+
+/** The Planner as the main process tells it. */
+function view(
+  status: AgentView['status'],
+  activity: Activity[],
+  more: Partial<AgentView> = {}
+): AgentView {
+  return { status, activity, setting: { model: 'opus', effort: '', mode: '' }, ...more }
+}
+
+/** The Planner, working or not, with what it was sent and did. */
+function planner(
+  status: AgentView['status'],
+  activity: Activity[],
+  more?: Partial<AgentView>
+): void {
+  act(() => push({ version: version++, agents: { Planner: view(status, activity, more) } }))
+}
+
 function show(onClose = vi.fn()): void {
   render(
     <TooltipProvider>
-      <SessionScreen session={session} onClose={onClose} />
+      <SessionScreen session={session} catalogs={{ claude: CATALOG }} onClose={onClose} />
     </TooltipProvider>
   )
 }
@@ -59,6 +112,197 @@ describe('SessionScreen', () => {
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'Close session' }))
 
-    expect(onClose).toHaveBeenCalledOnce()
+    // The agents stop before the window leaves.
+    expect(api.closeSession).toHaveBeenCalledOnce()
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  })
+
+  it('lists each agent, waiting, and opens its side', async () => {
+    show()
+    const agent = screen.getByRole('button', { name: 'Planner' })
+    expect(agent.closest('li')).toHaveTextContent('waiting')
+
+    await userEvent.setup().click(agent)
+
+    expect(agent).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('log', { name: 'Activity of Planner' })).toHaveTextContent(
+      'Planner has done nothing yet.'
+    )
+  })
+
+  it('sends a private message to the agent', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+
+    await user.type(screen.getByLabelText('Private message to Planner'), 'Read the README{Enter}')
+
+    expect(api.say).toHaveBeenCalledWith('Planner', 'Read the README')
+  })
+
+  it('shows the steps while the agent works, and its answer at the end', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+    const sent: Activity[] = [
+      { kind: 'sent', text: 'Read the README' },
+      { kind: 'tool', tool: 'Read', detail: 'README.md', toolId: 't1' }
+    ]
+
+    planner('working', sent)
+    const log = screen.getByRole('log', { name: 'Activity of Planner' })
+    expect(within(log).getByText('Sent to the agent')).toBeInTheDocument()
+    expect(within(log).getByText('Working: 1 step so far')).toBeInTheDocument()
+    expect(within(log).getByText('README.md')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Planner' }).closest('li')).toHaveTextContent(
+      'working'
+    )
+    // No second message while it works; the turn can be stopped.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Stop this turn' }))
+    expect(api.stopAgent).toHaveBeenCalledWith('Planner')
+
+    planner('waiting', [
+      ...sent,
+      { kind: 'text', text: 'It is a **tea** shop.' },
+      { kind: 'turn_end' }
+    ])
+    expect(within(log).getByText('Worked in 1 step')).toBeInTheDocument()
+    // The steps close once the turn has its answer.
+    expect(within(log).queryByText('README.md')).not.toBeInTheDocument()
+    expect(within(log).getByText('tea').tagName).toBe('STRONG')
+  })
+
+  it('asks the user, one request at a time, what the agents ask permission for', async () => {
+    const user = userEvent.setup()
+    show()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+
+    planner('working', [{ kind: 'sent', text: 'Test it' }], {
+      permissions: [
+        { id: '1', tool: 'Bash', detail: 'npm test', command: 'npm test\nnpm run lint' },
+        {
+          id: '2',
+          tool: 'Write',
+          detail: '/work/my-site/plan.md',
+          paths: ['/work/my-site/plan.md']
+        }
+      ]
+    })
+    const dialog = screen.getByRole('alertdialog', { name: 'Planner asks permission' })
+    expect(dialog).toHaveTextContent('Bash wants to run this command:')
+    expect(within(dialog).getByLabelText('The command')).toHaveTextContent('npm test npm run lint')
+    expect(dialog).toHaveTextContent('1 more request waits.')
+    await user.click(within(dialog).getByRole('button', { name: 'Allow' }))
+    expect(api.answerPermission).toHaveBeenCalledWith('Planner', '1', true)
+
+    // The main process takes the answered one away: the next one shows.
+    planner('working', [{ kind: 'sent', text: 'Test it' }], {
+      permissions: [
+        {
+          id: '2',
+          tool: 'Write',
+          detail: '/work/my-site/plan.md',
+          paths: ['/work/my-site/plan.md']
+        }
+      ]
+    })
+    const next = screen.getByRole('alertdialog', { name: 'Planner asks permission' })
+    expect(next).toHaveTextContent('Write: /work/my-site/plan.md')
+    expect(next).not.toHaveTextContent('more request')
+    await user.click(within(next).getByRole('button', { name: 'Deny' }))
+    expect(api.answerPermission).toHaveBeenLastCalledWith('Planner', '2', false)
+
+    planner('working', [{ kind: 'sent', text: 'Test it' }])
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('shows what happened before it listened: the goal the agents got at the start', async () => {
+    api.snapshot.mockResolvedValueOnce({
+      version: 3,
+      agents: { Planner: view('working', [{ kind: 'sent', text: session.goal }]) }
+    })
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+
+    expect(await screen.findByText('Sent to the agent')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Planner' }).closest('li')).toHaveTextContent(
+      'working'
+    )
+  })
+
+  it('keeps the newer snapshot when an older one comes late', async () => {
+    let answer: (snapshot: SessionSnapshot) => void = () => {}
+    api.snapshot.mockReturnValueOnce(new Promise((done) => (answer = done)))
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+
+    planner('waiting', [{ kind: 'sent', text: 'Hi' }, { kind: 'turn_end' }])
+    await act(async () => answer({ version: 0, agents: { Planner: view('working', []) } }))
+
+    expect(screen.getByRole('button', { name: 'Planner' }).closest('li')).toHaveTextContent(
+      'waiting'
+    )
+    expect(screen.getByText('Sent to the agent')).toBeInTheDocument()
+  })
+
+  it('shows the setting of the agent and its plan left, and changes the setting', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent('Opus')
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Choose…')
+    expect(screen.getByRole('list', { name: 'Plan limits of Planner' })).toHaveTextContent(
+      '5 hours: 87%'
+    )
+
+    await user.click(screen.getByRole('combobox', { name: 'Mode' }))
+    await user.click(screen.getByRole('option', { name: 'plan' }))
+
+    expect(api.configureAgent).toHaveBeenCalledWith('Planner', {
+      model: 'opus',
+      effort: '',
+      mode: 'plan'
+    })
+  })
+
+  it('shows the id of the conversation once the CLI tells it, and copies the command that resumes it', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+    expect(
+      screen.queryByRole('button', { name: 'Copy the command to resume' })
+    ).not.toBeInTheDocument()
+
+    planner('working', [{ kind: 'sent', text: 'Hi' }], { sessionId: 'abc-123' })
+    expect(screen.getByText('abc-123')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Copy the command to resume' }))
+
+    expect(await navigator.clipboard.readText()).toBe('claude --resume abc-123')
+  })
+
+  it('asks the CLI for its plan left again after a turn ends', async () => {
+    show()
+    expect(api.catalog).not.toHaveBeenCalled()
+
+    planner('waiting', [{ kind: 'sent', text: 'Hi' }, { kind: 'turn_end' }])
+
+    await waitFor(() => expect(api.catalog).toHaveBeenCalledWith('claude'))
+  })
+
+  it('shows what went wrong with a request', async () => {
+    api.say.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'api:say': Error: The session is closed.")
+    )
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+
+    await user.type(screen.getByLabelText('Private message to Planner'), 'Hi{Enter}')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The session is closed.')
   })
 })

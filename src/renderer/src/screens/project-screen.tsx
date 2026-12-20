@@ -1,8 +1,15 @@
-import { useId, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { ArrowLeft, MessagesSquare, Play } from 'lucide-react'
-import { MIN_AGENTS, type Project, type Session } from '@shared/api'
+import {
+  MIN_AGENTS,
+  type AgentCatalog,
+  type Project,
+  type Session,
+  type SessionInfo
+} from '@shared/api'
 import { AgentCards } from '@/components/agent-cards'
 import { ProjectFiles } from '@/components/project-files'
+import { SessionList } from '@/components/session-list'
 import { StartProblems } from '@/components/start-problems'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -46,8 +53,11 @@ export function ProjectScreen({
 }: {
   project: Project
   onBack: () => void
-  /** Shows a session that started. */
-  onStart: (session: Session) => void
+  /**
+   * Shows a session that started or opened again, with what the CLI of each
+   * of its agents offers, as far as the form read it.
+   */
+  onStart: (session: Session, catalogs: Record<string, AgentCatalog>) => void
 }): React.JSX.Element {
   const id = useId()
   /** Whether the form of a new session shows: the screen of the project comes first. */
@@ -57,8 +67,64 @@ export function ProjectScreen({
   const [agents, setAgents] = useState<FormAgent[]>([])
   /** While the main process checks a start. */
   const [busy, setBusy] = useState(false)
-  /** Why the last start failed; null when it did not. */
+  /** Why the last start, opening or deletion failed, and which it was; null when none did. */
   const [problems, setProblems] = useState<string[] | null>(null)
+  const [failed, setFailed] = useState<string>()
+  /** Shows why the paths closed to the agents could not be kept. */
+  const closingFailed = useCallback((message: string) => {
+    setFailed('The closed paths could not be kept')
+    setProblems([message])
+  }, [])
+  /** The kept sessions of the project; undefined until they are read. */
+  const [sessions, setSessions] = useState<SessionInfo[]>()
+  const [deleting, setDeleting] = useState<string>()
+
+  useEffect(() => {
+    let live = true
+    window.api
+      .listSessions(project.path)
+      .then((list) => live && setSessions(list))
+      // Without the list, a new session can still start.
+      .catch(() => live && setSessions([]))
+    return () => {
+      live = false
+    }
+  }, [project.path])
+
+  /** Shows why something done with a session failed. */
+  function fail(what: string, reasons: string[]): void {
+    setFailed(what)
+    setProblems(reasons)
+  }
+
+  function open(session: string): void {
+    setBusy(true)
+    window.api
+      .openSession(session)
+      .then((opened) => onStart(opened, {}))
+      .catch((error: unknown) => fail('The session could not open', [errorText(error)]))
+      .finally(() => setBusy(false))
+  }
+
+  function rename(session: string, title: string): void {
+    window.api
+      .renameSession(session, title)
+      .then((info) => setSessions((list) => list?.map((one) => (one.id === info.id ? info : one))))
+      .catch((error: unknown) => fail('The session could not be renamed', [errorText(error)]))
+  }
+
+  function remove(session: string): void {
+    setBusy(true)
+    setDeleting(session)
+    window.api
+      .deleteSession(session)
+      .then(() => setSessions((list) => list?.filter((one) => one.id !== session)))
+      .catch((error: unknown) => fail('The session could not be deleted', [errorText(error)]))
+      .finally(() => {
+        setBusy(false)
+        setDeleting(undefined)
+      })
+  }
 
   /** The first thing the start waits for, in the order of the page; none when it is ready. */
   const missing =
@@ -84,10 +150,15 @@ export function ProjectScreen({
         agents: agents.map(({ brand, name, choice }) => ({ brand, name, ...choice }))
       })
       .then((result) =>
-        'problems' in result ? setProblems(result.problems) : onStart(result.session)
+        'problems' in result
+          ? fail('The session could not start', result.problems)
+          : onStart(
+              result.session,
+              Object.fromEntries(agents.map((agent) => [agent.brand, agent.catalog]))
+            )
       )
       // Whatever goes wrong comes back in the same dialog.
-      .catch((error: unknown) => setProblems([errorText(error)]))
+      .catch((error: unknown) => fail('The session could not start', [errorText(error)]))
       .finally(() => setBusy(false))
   }
 
@@ -126,13 +197,24 @@ export function ProjectScreen({
         )}
       </div>
 
-      {/* On the screen of the project: its files on the left, the start of a new session on the right. */}
+      {/* On the screen of the project: its files on the left, its sessions and the start of a new one on the right. */}
       {!setting && (
         <div className="flex flex-col gap-6 lg:grid lg:min-h-[28rem] lg:grid-cols-[minmax(0,30rem)_minmax(0,1fr)]">
-          <ProjectFiles key={project.path} dir={project.path} />
-          {/* Beside the files, this column is as tall as they are. */}
+          <ProjectFiles key={project.path} dir={project.path} onError={closingFailed} />
+          {/* Beside the files, this column is as tall as they are: the start of a new session stays in view at
+              its foot, and the sessions scroll above it. */}
           <div className="min-w-0 lg:relative">
             <div className="flex flex-col gap-6 lg:absolute lg:inset-0">
+              <div className="flex flex-col gap-6 lg:min-h-0 lg:overflow-y-auto lg:*:shrink-0">
+                <SessionList
+                  sessions={sessions ?? []}
+                  busy={busy}
+                  deleting={deleting}
+                  onOpen={open}
+                  onRename={rename}
+                  onDelete={remove}
+                />
+              </div>
               <div className="shrink-0">
                 <NewSession onChoose={openForm} />
               </div>
@@ -170,7 +252,7 @@ export function ProjectScreen({
         {setting && <AgentCards agents={agents} setAgents={setAgents} />}
       </form>
 
-      <StartProblems problems={problems} onClose={() => setProblems(null)} />
+      <StartProblems problems={problems} title={failed} onClose={() => setProblems(null)} />
     </main>
   )
 }

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Api } from '@shared/api'
@@ -10,14 +10,32 @@ beforeEach(() => {
   // The tree of the project's files reads an empty folder; the form finds one agent.
   window.api = {
     listFolder: vi.fn().mockResolvedValue([]),
+    closedPaths: vi.fn().mockResolvedValue([]),
+    setClosedPaths: vi.fn(async (_dir: string, closed: unknown) => closed),
+    fenceState: vi.fn().mockResolvedValue({ enforced: true, platform: 'darwin' }),
     agents: vi
       .fn()
       .mockResolvedValue([
         { name: 'claude', title: 'Claude Code', binary: 'claude', available: true }
       ]),
-    catalog: vi.fn(() => new Promise(() => {}))
-  } as unknown as Api
+    catalog: vi.fn(() => new Promise(() => {})),
+    listSessions: vi.fn().mockResolvedValue([])
+  } as unknown as Window['api']
 })
+
+/** A kept session of the project. */
+const KEPT = {
+  id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
+  title: 'A shop that sells tea.',
+  goal: 'A shop that sells tea.\nIn two languages.',
+  agents: [
+    { brand: 'claude', name: 'Claude Code 1', title: 'Claude Code' },
+    { brand: 'codex', name: 'Codex 1', title: 'Codex' },
+    { brand: 'claude', name: 'Claude Code 2', title: 'Claude Code' }
+  ],
+  startedAt: '2026-12-19T12:00:00Z',
+  updatedAt: '2026-12-19T13:00:00Z'
+}
 
 describe('ProjectScreen', () => {
   it('shows the project and the card of a new session, without the form', () => {
@@ -26,7 +44,7 @@ describe('ProjectScreen', () => {
     expect(screen.getByRole('heading', { name: 'my-site' })).toBeInTheDocument()
     expect(screen.getByText('/work/my-site')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New session' })).toBeInTheDocument()
-    expect(screen.getByText('The files of the project')).toBeInTheDocument()
+    expect(screen.getByText('What the agents cannot read')).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'What you want' })).not.toBeInTheDocument()
   })
 
@@ -39,7 +57,7 @@ describe('ProjectScreen', () => {
     expect(screen.getByText('Idea')).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'What you want' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'New session' })).not.toBeInTheDocument()
-    expect(screen.queryByText('The files of the project')).not.toBeInTheDocument()
+    expect(screen.queryByText('What the agents cannot read')).not.toBeInTheDocument()
     expect(await screen.findByText('Claude Code')).toBeInTheDocument()
   })
 
@@ -65,8 +83,104 @@ describe('ProjectScreen', () => {
     expect(onBack).toHaveBeenCalledOnce()
   })
 
+  describe('Kept sessions', () => {
+    beforeEach(() => {
+      window.api.listSessions = vi.fn().mockResolvedValue([KEPT])
+    })
+
+    it('lists the kept sessions of the project by name, with how many agents of each CLI', async () => {
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
+
+      const list = await screen.findByRole('list', { name: 'Sessions of this project' })
+      expect(window.api.listSessions).toHaveBeenCalledWith('/work/my-site')
+      expect(within(list).getByText('A shop that sells tea.')).toBeInTheDocument()
+      // One mark per CLI, in the order they come: the names of the agents are not listed.
+      expect(within(list).getByTitle('2 × Claude Code')).toHaveTextContent('Claude Code×2')
+      expect(within(list).getByTitle('1 × Codex')).toHaveTextContent('Codex×1')
+      expect(list).not.toHaveTextContent('Claude Code 1')
+    })
+
+    it('renames a session, and says why when it cannot', async () => {
+      window.api.renameSession = vi
+        .fn()
+        .mockResolvedValueOnce({ ...KEPT, title: 'Tea shop' })
+        .mockRejectedValueOnce(new Error('There is no session.'))
+      const user = userEvent.setup()
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
+
+      await user.click(
+        await screen.findByRole('button', { name: 'Rename the session A shop that sells tea.' })
+      )
+      const name = screen.getByRole('textbox', { name: 'Name' })
+      expect(name).toHaveValue('A shop that sells tea.')
+      await user.clear(name)
+      await user.type(name, 'Tea shop{Enter}')
+
+      expect(window.api.renameSession).toHaveBeenCalledWith(KEPT.id, 'Tea shop')
+      const list = screen.getByRole('list', { name: 'Sessions of this project' })
+      expect(await within(list).findByText('Tea shop')).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Rename the session Tea shop' }))
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+        'The session could not be renamed'
+      )
+    })
+
+    it('opens a kept session again', async () => {
+      const opened = { ...KEPT, project, agents: [] }
+      window.api.openSession = vi.fn().mockResolvedValue(opened)
+      const onStart = vi.fn()
+      const user = userEvent.setup()
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={onStart} />)
+
+      await user.click(await screen.findByRole('button', { name: 'Open' }))
+
+      expect(window.api.openSession).toHaveBeenCalledWith(KEPT.id)
+      expect(onStart).toHaveBeenCalledWith(opened, {})
+    })
+
+    it('deletes a session once the user confirms, and says why when it cannot', async () => {
+      let finish: () => void = () => {}
+      window.api.deleteSession = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('The session is kept: Builder: codex stopped'))
+        .mockReturnValueOnce(new Promise<void>((done) => (finish = done)))
+      const user = userEvent.setup()
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
+      const remove = async (): Promise<void> => {
+        await user.click(
+          await screen.findByRole('button', { name: 'Delete the session A shop that sells tea.' })
+        )
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('in its own CLI')
+        await user.click(screen.getByRole('button', { name: 'Delete session' }))
+      }
+
+      await remove()
+      const failure = await screen.findByRole('alertdialog')
+      expect(failure).toHaveTextContent('The session could not be deleted')
+      expect(failure).toHaveTextContent('Builder: codex stopped')
+      await user.click(screen.getByRole('button', { name: 'OK' }))
+
+      await remove()
+      // The CLIs take a while: the row says so, and nothing else can be done meanwhile.
+      expect(await screen.findByRole('status')).toHaveTextContent(
+        'Deleting the conversations of its agents…'
+      )
+      expect(screen.getByRole('button', { name: 'Open' })).toBeDisabled()
+      finish()
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('list', { name: 'Sessions of this project' })
+        ).not.toBeInTheDocument()
+      )
+      expect(window.api.deleteSession).toHaveBeenCalledWith(KEPT.id)
+    })
+  })
+
   describe('Start session', () => {
     const SESSION = {
+      id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
       project,
       goal: 'A shop',
       agents: [
@@ -150,7 +264,10 @@ describe('ProjectScreen', () => {
           { brand: 'claude', name: 'Claude Code 2', model: 'opus', effort: '', mode: 'plan' }
         ]
       })
-      expect(onStart).toHaveBeenCalledWith(SESSION)
+      // The session screen gets what the CLI of each agent offers, as the form read it.
+      expect(onStart).toHaveBeenCalledWith(SESSION, {
+        claude: expect.objectContaining({ name: 'claude' })
+      })
     })
 
     it('needs two agents or more, each with every field chosen and a name of its own', async () => {

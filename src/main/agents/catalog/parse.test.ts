@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
-import { agyModels, agyUsage } from './agy'
+import { agyModels, agyModes, agyUsage } from './agy'
 import { claudeModels, claudeUsage } from './claude'
 import { codexConfigured, codexModels, codexModes, codexUsage, duration } from './codex'
 import { collect } from './collect'
-import { grokModels } from './grok'
+import { grokModels, grokUsage } from './grok'
 
 // Each CLI's answer, in the form it gave on a real computer, cut short.
 
@@ -275,7 +275,55 @@ describe('Codex', () => {
 })
 
 describe('Grok', () => {
-  it('lists the models it gives when greeted, its current one as the default', () => {
+  const LISTING = [
+    'You are logged in.',
+    '',
+    'Default model: grok-4.7',
+    '',
+    'Available models:',
+    '  * grok-4.7 (default)',
+    '    grok-fast',
+    ''
+  ].join('\n')
+
+  it('lists the models of `grok models`, the default marked, as its background service names them', () => {
+    // The background service greets with a stand-in model only.
+    const greeting = {
+      _meta: { modelState: { availableModels: [{ modelId: 'default', name: 'Auto' }] } }
+    }
+
+    expect(grokModels(LISTING, greeting)).toEqual([
+      { id: 'grok-4.7', label: 'grok-4.7', efforts: [], isDefault: true },
+      { id: 'grok-fast', label: 'grok-fast', efforts: [] }
+    ])
+  })
+
+  it('gives the reason when Grok is not signed in, though it lists a model', () => {
+    const unsigned = 'You are not authenticated.\n\nAvailable models:\n  * default (default)\n'
+    expect(() => grokModels(unsigned)).toThrow('You are not authenticated.')
+  })
+
+  it('reads the plan, its limit over its period and when it starts again', () => {
+    const output = JSON.stringify({
+      status: 'ok',
+      plan: 'Free',
+      period: 'weekly',
+      usedPercent: 5.0,
+      resetsAt: '2026-12-27T04:54:17Z',
+      payAsYouGo: { mode: 'unlimited', usedCents: 0 },
+      partialFailure: null
+    })
+
+    expect(grokUsage(output)).toEqual({
+      plan: 'Free',
+      windows: [{ label: 'Week', usedPercent: 5, resetsAt: '2026-12-27T04:54:17.000Z' }]
+    })
+    const yearly = grokUsage(JSON.stringify({ status: 'ok', period: 'yearly', usedPercent: 1 }))
+    expect(yearly.windows[0].label).toBe('yearly')
+    expect(() => grokUsage('{"status":"error"}')).toThrow('no limit')
+  })
+
+  it('joins the name and the efforts Grok gives when greeted', () => {
     const answer = {
       _meta: {
         modelState: {
@@ -296,7 +344,7 @@ describe('Grok', () => {
       }
     }
 
-    expect(grokModels(answer)).toEqual([
+    expect(grokModels(LISTING, answer)).toEqual([
       {
         id: 'grok-4.7',
         label: 'Grok 4.7',
@@ -310,7 +358,7 @@ describe('Grok', () => {
   })
 
   it('says so when it lists no models', () => {
-    expect(() => grokModels({})).toThrow('no models')
+    expect(() => grokModels('Available models:\n')).toThrow('no models')
   })
 })
 
@@ -328,5 +376,13 @@ describe('collect', () => {
       usage: { windows: [{ label: '5h', usedPercent: 1 }] },
       problems: { modes: 'no help' }
     })
+  })
+})
+
+describe('the modes of Antigravity', () => {
+  it('leaves out Auto inside the fence on macOS, where its own sandbox cannot start', () => {
+    const values = ['accept-edits', 'auto', 'plan']
+    expect(agyModes(values, false).map((mode) => mode.id)).toEqual(values)
+    expect(agyModes(values, true).map((mode) => mode.id)).toEqual(['accept-edits', 'plan'])
   })
 })

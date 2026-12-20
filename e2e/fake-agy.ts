@@ -1,0 +1,218 @@
+import { appendFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+// A stand-in for Antigravity's CLI, `agy`, in the tests of the whole app. It
+// answers what the app asks of agy, from a script, and calls no model. The
+// tests copy it beside a launcher named agy, where agy is installed; node
+// runs it as it is, and it takes nothing but what node has built in.
+//
+// Its script, in a conversation (`agy acp`):
+// - the first message gets "Hello, I read your goal.";
+// - the first after the conversation is resumed gets "I go on with our conversation.";
+// - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed;
+// - one that says "slow" gets no answer until the turn is stopped;
+// - any other gets "I read your message.".
+
+/**
+ * What the app asked, one line each, for the tests to read. It goes where agy
+ * keeps its own files, `~/.gemini`: inside the app's fence, agy writes there.
+ */
+function note(line: string): void {
+  appendFileSync(join(homedir(), '.gemini', 'fake-agy.log'), `${line}\n`)
+}
+
+/** One JSON-RPC message, in either way. */
+interface Message {
+  id?: number | string
+  method?: string
+  params?: Record<string, unknown>
+  result?: unknown
+}
+
+const HELP = [
+  'Usage of agy:',
+  '  --mode                          Set the agent execution mode for this session (accept-edits, auto, plan)',
+  '  --model                         Model for the current CLI session',
+  '  --effort                        Reasoning effort (low|high)',
+  '  --settings                      Settings for this run, as JSON',
+  ''
+].join('\n')
+
+const MODELS = [
+  { modelId: 'fake-model-low', name: 'Fake Model (Low)' },
+  { modelId: 'fake-model-high', name: 'Fake Model (High)' }
+]
+
+const MODES = ['accept-edits', 'auto', 'plan']
+
+const args = process.argv.slice(2)
+
+if (args[0] === '--help') {
+  process.stdout.write(HELP)
+} else if (args[0] === 'models') {
+  const lines = MODELS.map((model) => `${model.modelId}\t${model.name}`)
+  process.stdout.write(['Fetching available models...', ...lines, ''].join('\n'))
+} else if (args[0] === 'usage') {
+  const bucket = { window: 'weekly', remaining_fraction: 0.75, reset_time: '' }
+  const groups = [{ name: 'Fake Models', buckets: [bucket] }]
+  process.stdout.write(JSON.stringify({ command: { data: { groups } } }))
+} else if (args[0] === 'conversations' && args[1] === 'clean') {
+  note(`forget ${args.at(-1)}`)
+  process.stdout.write('Deleted 1 conversation\n')
+} else if (args.at(-1) === 'acp') {
+  note(`acp ${args.slice(0, -1).join(' ')}`.trim())
+  acp()
+} else {
+  process.stderr.write(`error: the fake agy does not know “${args.join(' ')}”\n`)
+  process.exitCode = 1
+}
+
+/** The Agent Client Protocol: one JSON-RPC message a line, on the standard input and output. */
+function acp(): void {
+  let id = ''
+  let resumed = false
+  let turns = 0
+  /** What ends the turn the agent is in. */
+  let turn: ((stopReason: string) => void) | undefined
+  let asked = 0
+  /** What the agent asked the app, by the id of its request. */
+  const waiting = new Map<number | string, (result: unknown) => void>()
+
+  const send = (message: Message): void => {
+    process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
+  }
+  const update = (change: Record<string, unknown>): void => {
+    send({ method: 'session/update', params: { sessionId: id, update: change } })
+  }
+  const say = (...pieces: string[]): void => {
+    for (const text of pieces) {
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+    }
+  }
+  const ask = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    asked += 1
+    const question = `fake-${asked}`
+    send({ id: question, method, params })
+    return new Promise((resolve) => waiting.set(question, resolve))
+  }
+  const opened = (): Record<string, unknown> => ({
+    models: { availableModels: MODELS, currentModelId: MODELS[0].modelId },
+    modes: {
+      availableModes: MODES.map((mode) => ({ id: mode, name: mode })),
+      currentModeId: MODES[0]
+    }
+  })
+
+  async function prompt(message: string, end: (stopReason: string) => void): Promise<void> {
+    turns += 1
+    // The turn ends only when the app stops it: `session/cancel` ends it.
+    if (/slow/i.test(message)) return
+    if (/permission/i.test(message)) {
+      const call = {
+        toolCallId: 'call-1',
+        title: 'touch a.txt',
+        kind: 'execute',
+        rawInput: { command: 'touch a.txt' }
+      }
+      const answer = (await ask('session/request_permission', {
+        sessionId: id,
+        toolCall: call,
+        options: [
+          { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
+        ]
+      })) as { outcome?: { outcome?: string; optionId?: string } } | undefined
+      const outcome = answer?.outcome ?? {}
+      note(`answered ${outcome.optionId ?? outcome.outcome}`)
+      // Stopped while it waited: the turn is over, and nothing more is said in it.
+      if (outcome.outcome === 'cancelled') return
+      if (outcome.optionId === 'allow-once') {
+        update({ sessionUpdate: 'tool_call', ...call, status: 'in_progress' })
+        writeFileSync(join(process.cwd(), 'a.txt'), '')
+        update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: call.toolCallId,
+          status: 'completed'
+        })
+        say('Allowed: ', 'I made a.txt.')
+      } else {
+        say('Refused: ', 'I made nothing.')
+      }
+    } else if (resumed && turns === 1) {
+      say('I go on with ', 'our conversation.')
+    } else if (turns === 1) {
+      say('Hello, ', 'I read your goal.')
+    } else {
+      say('I read ', 'your message.')
+    }
+    end('end_turn')
+  }
+
+  function handle(message: Message): void {
+    const params = message.params ?? {}
+    // An answer to what the agent asked.
+    if (message.method === undefined) {
+      if (message.id === undefined) return
+      waiting.get(message.id)?.(message.result)
+      waiting.delete(message.id)
+      return
+    }
+    const reply = (result: unknown): void => send({ id: message.id, result })
+    switch (message.method) {
+      case 'initialize':
+        return reply({ protocolVersion: 1, agentCapabilities: {}, authMethods: [] })
+      case 'session/new':
+        id = `fake-${process.pid}`
+        note(`new ${id}`)
+        return reply({ sessionId: id, ...opened() })
+      case 'session/resume':
+        id = String(params.sessionId)
+        resumed = true
+        note(`resume ${id}`)
+        return reply(opened())
+      case 'session/set_model':
+        note(`model ${params.modelId}`)
+        return reply({})
+      case 'session/set_mode':
+        note(`mode ${params.modeId}`)
+        return reply({})
+      case 'session/prompt': {
+        const parts = (params.prompt ?? []) as { text?: string }[]
+        const text = parts.map((part) => part.text ?? '').join('')
+        note(`prompt ${text}`)
+        let open = true
+        const end = (stopReason: string): void => {
+          if (!open) return
+          open = false
+          if (turn === end) turn = undefined
+          reply({ stopReason })
+        }
+        turn = end
+        void prompt(text, end)
+        return
+      }
+      case 'session/cancel':
+        note('cancel')
+        // What the agent still waits for is not asked any more.
+        for (const resolve of waiting.values()) resolve({ outcome: { outcome: 'cancelled' } })
+        waiting.clear()
+        turn?.('cancelled')
+        return
+      default:
+        if (message.id !== undefined) {
+          const error = { code: -32601, message: `Method not found: ${message.method}` }
+          process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, error })}\n`)
+        }
+    }
+  }
+
+  let rest = ''
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk: string) => {
+    rest += chunk
+    const lines = rest.split('\n')
+    rest = lines.pop() ?? ''
+    for (const line of lines) if (line.trim() !== '') handle(JSON.parse(line) as Message)
+  })
+}

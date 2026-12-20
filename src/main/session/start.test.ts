@@ -22,6 +22,7 @@ function place(installed: string[], over: Partial<StartPlace> = {}): StartPlace 
     isFolder: async () => true,
     locate: async () => new Map(installed.map((name) => [name, FOUND])),
     now: () => new Date('2026-12-19T12:00:00Z'),
+    newId: () => 'session-1',
     ...over
   }
 }
@@ -30,6 +31,7 @@ describe('startSession', () => {
   it('starts with the goal and the agents, several on one CLI, each with its product name', async () => {
     expect(await startSession(REQUEST, place(['claude', 'agy']))).toEqual({
       session: {
+        id: 'session-1',
         project: REQUEST.project,
         goal: 'A shop',
         agents: [

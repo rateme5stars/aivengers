@@ -1,7 +1,9 @@
-import { mkdir, mkdtemp, realpath, rm } from 'fs/promises'
-import { tmpdir } from 'os'
-import { join, resolve } from 'path'
+import { constants } from 'fs'
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises'
+import { homedir, tmpdir } from 'os'
+import { basename, join, resolve } from 'path'
 import { _electron as electron, type ElectronApplication } from '@playwright/test'
+import { personalRoots, within } from '../src/main/fence/rules'
 
 const BUILT = resolve('.tmp/e2e/main/index.js')
 
@@ -26,6 +28,47 @@ export async function makeHome(): Promise<Home> {
       return path
     },
     remove: () => rm(home, { recursive: true, force: true })
+  }
+}
+
+/** The fake agy of the tests (fake-agy.ts), installed in the test's folder. */
+export interface FakeAgy {
+  /** What the app asked of it so far, one line each, as "prompt Hello". */
+  asked(): Promise<string[]>
+}
+
+/**
+ * Installs the fake agy where agy's installer puts it, `~/.local/bin/agy`,
+ * in the test's folder as the home folder. It runs inside the app's fence,
+ * which closes the user's folders: a node installed in them is copied out.
+ */
+export async function installFakeAgy(home: Home): Promise<FakeAgy> {
+  let node = await realpath(process.execPath)
+  if (personalRoots(process.platform, homedir()).some((root) => within(root, node))) {
+    const copy = join(home.root, 'node', basename(node))
+    await mkdir(join(copy, '..'), { recursive: true })
+    await copyFile(node, copy, constants.COPYFILE_FICLONE)
+    node = copy
+  }
+  // The launcher is agy; node runs the TypeScript of the fake as it is.
+  const bin = join(home.root, '.local/bin')
+  await mkdir(bin, { recursive: true })
+  await copyFile(resolve('e2e/fake-agy.ts'), join(bin, 'fake-agy.ts'))
+  const quoted = `'${node.replaceAll("'", "'\\''")}'`
+  await writeFile(
+    join(bin, 'agy'),
+    `#!/bin/sh\nexec ${quoted} "$(dirname "$0")/fake-agy.ts" "$@"\n`
+  )
+  await chmod(join(bin, 'agy'), 0o755)
+  // Where agy keeps its files, and the fake what it was asked.
+  const own = join(home.root, '.gemini')
+  await mkdir(own, { recursive: true })
+  return {
+    asked: () =>
+      readFile(join(own, 'fake-agy.log'), 'utf8').then(
+        (text) => text.split('\n').filter((line) => line !== ''),
+        () => []
+      )
   }
 }
 
