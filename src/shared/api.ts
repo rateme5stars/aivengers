@@ -82,6 +82,45 @@ export interface AgentCatalog {
   problems: Partial<Record<CatalogPart, string>>
 }
 
+/** The fewest agents a session runs with: the agents work together, so one is not enough. */
+export const MIN_AGENTS = 2
+
+/**
+ * One agent of a session, as the user set it up. Several agents may run on
+ * the same CLI. A field is empty only when the CLI offers nothing for it.
+ */
+export interface AgentSetting {
+  /** The CLI it runs on: "claude", "codex"… */
+  brand: string
+  /** What the user calls it; no other agent of the session has the same name. */
+  name: string
+  model: string
+  effort: string
+  mode: string
+}
+
+/** What the form sends when the user presses Start session. */
+export interface StartRequest {
+  project: Project
+  /** What the user wants, as typed. */
+  goal: string
+  /** The agents, with what the user chose for each. */
+  agents: AgentSetting[]
+}
+
+/** A session that started. For now it lives in the window only, and no agent runs. */
+export interface Session {
+  project: Project
+  goal: string
+  /** Each with the product name of its CLI. */
+  agents: (AgentSetting & { title: string })[]
+  /** When it started, as an ISO time. */
+  startedAt: string
+}
+
+/** The session, or every reason it could not start, in words for the user. */
+export type StartResult = { session: Session } | { problems: string[] }
+
 export interface Api {
   /** Asks the user for a folder and opens it. Null when the user cancels. */
   openProject(): Promise<Project | null>
@@ -99,6 +138,8 @@ export interface Api {
   agents(): Promise<AgentRef[]>
   /** What the CLI of an agent offers: its models, its modes and the usage of the plan. */
   catalog(name: string): Promise<AgentCatalog>
+  /** Checks again what a session needs, then starts it. */
+  startSession(request: StartRequest): Promise<StartResult>
 }
 
 // Types vanish when the code is built, so the names are listed once more for
@@ -111,7 +152,8 @@ const METHODS: Record<keyof Api, true> = {
   removeProject: true,
   listFolder: true,
   agents: true,
-  catalog: true
+  catalog: true,
+  startSession: true
 }
 
 export const API_METHODS = Object.keys(METHODS) as (keyof Api)[]

@@ -1,0 +1,77 @@
+import { stat } from 'fs/promises'
+import { MIN_AGENTS, type Session, type StartRequest, type StartResult } from '../../shared/api'
+import { AGENTS, locateAgents, type Located } from '../agents/agents'
+
+/** What a start needs from the computer; the tests give their own. */
+export interface StartPlace {
+  /** Whether the project is one the user opened in the app. */
+  isOpened: (path: string) => Promise<boolean>
+  /** Where the CLI of each brand is now. */
+  locate?: () => Promise<Map<string, Located | undefined>>
+  /** Whether a folder is there. */
+  isFolder?: (path: string) => Promise<boolean>
+  now?: () => Date
+}
+
+const folderThere = (path: string): Promise<boolean> =>
+  stat(path).then(
+    (info) => info.isDirectory(),
+    () => false
+  )
+
+/**
+ * Starts a session: checks again what the form saw, since the computer may
+ * have changed while the user typed. Every reason it cannot start is given,
+ * not only the first.
+ */
+export async function startSession(
+  request: StartRequest,
+  {
+    isOpened,
+    locate = () => locateAgents(),
+    isFolder = folderThere,
+    now = () => new Date()
+  }: StartPlace
+): Promise<StartResult> {
+  const problems: string[] = []
+  const goal = request.goal.trim()
+  if (goal === '') problems.push('Write what you want before you start.')
+  if (request.agents.length < MIN_AGENTS) problems.push(`Add ${MIN_AGENTS} agents or more.`)
+
+  const { path } = request.project
+  if (!(await isOpened(path))) problems.push(`The project is not in the list of the app: ${path}`)
+  else if (!(await isFolder(path))) problems.push(`The folder of the project is not there: ${path}`)
+
+  // The names tell the agents apart in the discussion.
+  const names = request.agents.map((setting) => setting.name.trim())
+  if (names.includes('')) problems.push('An agent has no name.')
+  const seen = new Set<string>()
+  const reported = new Set<string>()
+  for (const name of names.filter((one) => one !== '')) {
+    const key = name.toLowerCase()
+    if (seen.has(key) && !reported.has(key)) {
+      problems.push(`More than one agent has the name “${name}”.`)
+      reported.add(key)
+    }
+    seen.add(key)
+  }
+
+  // Each CLI once, however many agents run on it.
+  const located = await locate()
+  const brands = [...new Set(request.agents.map((setting) => setting.brand))]
+  for (const brand of brands) {
+    const cli = AGENTS.find((one) => one.name === brand)
+    if (cli === undefined) problems.push(`The app does not know the CLI "${brand}".`)
+    else if (located.get(brand) === undefined) {
+      problems.push(`${cli.title}: the “${cli.binary}” command is not installed.`)
+    }
+  }
+
+  if (problems.length > 0) return { problems }
+  const agents: Session['agents'] = request.agents.map((setting, index) => ({
+    ...setting,
+    name: names[index],
+    title: AGENTS.find((one) => one.name === setting.brand)!.title
+  }))
+  return { session: { project: request.project, goal, agents, startedAt: now().toISOString() } }
+}

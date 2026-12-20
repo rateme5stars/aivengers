@@ -21,6 +21,15 @@ window.ResizeObserver = class {
   disconnect = vi.fn()
 }
 
+// jsdom lays nothing out, so it cannot say what is in sight: by default no one is told.
+// A test that needs it puts its own in place.
+window.IntersectionObserver = class {
+  observe = vi.fn()
+  unobserve = vi.fn()
+  disconnect = vi.fn()
+  takeRecords = vi.fn(() => [])
+} as unknown as typeof IntersectionObserver
+
 // Radix's Select scrolls to its chosen item and follows the pointer, which jsdom cannot do.
 Element.prototype.scrollIntoView = vi.fn()
 Element.prototype.hasPointerCapture = vi.fn(() => false)

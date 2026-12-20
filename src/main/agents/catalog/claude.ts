@@ -25,14 +25,25 @@ import {
 // a message: nothing of the plan is used, and no conversation is kept. The
 // SDK runs the user's own claude, so what it lists is what that one offers.
 
-/** The models Claude Code lists. */
+/**
+ * The models Claude Code lists. It lists its default model twice: as
+ * "default", and by its name. The one with the name stays, as the default.
+ */
 export function claudeModels(models: ModelInfo[]): ModelOption[] {
-  return models.map((model) => ({
-    id: model.value,
-    label: model.displayName,
-    ...(text(model.description) ? { description: model.description } : {}),
-    efforts: [...(model.supportedEffortLevels ?? [])]
-  }))
+  const alias = models.find((model) => model.value === 'default')
+  const named =
+    alias?.resolvedModel === undefined
+      ? undefined
+      : models.find((model) => model !== alias && model.resolvedModel === alias.resolvedModel)
+  return models
+    .filter((model) => named === undefined || model !== alias)
+    .map((model) => ({
+      id: model.value,
+      label: model.displayName,
+      ...(text(model.description) ? { description: model.description } : {}),
+      efforts: [...(model.supportedEffortLevels ?? [])],
+      ...(model === (named ?? alias) ? { isDefault: true } : {})
+    }))
 }
 
 /** Reads the usage Claude Code reports: each limit of the plan, by how much is used. */

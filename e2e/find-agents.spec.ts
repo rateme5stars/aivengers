@@ -35,8 +35,9 @@ test('finds the CLIs of an app started from the Dock', async () => {
     await page.getByRole('button', { name: 'Choose folder…' }).click()
     await page.getByRole('button', { name: 'New session' }).click()
 
-    await expect(page.getByText('Runs as “agy” in the discussion.')).toBeVisible()
-    await expect(page.getByText('Runs as “grok” in the discussion.')).toBeVisible()
+    // Found and read: each can take agents.
+    await expect(page.getByRole('button', { name: 'Add Agent for Antigravity' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Add Agent for Grok' })).toBeVisible()
   } finally {
     await app.close()
     await home.remove()

@@ -1,6 +1,9 @@
 import type { AgentCatalog, ModelOption } from '@shared/api'
 
-/** What the user chose for an agent. An empty effort or mode leaves it to the CLI. */
+/**
+ * What the user chose for an agent. A field is empty while it is not chosen,
+ * and stays empty when its CLI offers nothing for it.
+ */
 export interface AgentChoice {
   model: string
   effort: string
@@ -14,8 +17,56 @@ export function effortWith(model: ModelOption | undefined, wanted: string): stri
   return model.defaultEffort ?? ''
 }
 
-/** The first choice for an agent: the CLI's default model with its default effort, and its own mode. */
+/**
+ * The first choice for an agent: only what the CLI says it uses, its default
+ * model with that model's default effort. The rest waits for the user.
+ */
 export function firstChoice(catalog: AgentCatalog): AgentChoice {
-  const model = catalog.models.find((one) => one.isDefault) ?? catalog.models[0]
+  const model = catalog.models.find((one) => one.isDefault)
   return { model: model?.id ?? '', effort: model?.defaultEffort ?? '', mode: '' }
+}
+
+/** The fields of an agent still to choose: those its CLI offers values for. */
+export function emptyFields(catalog: AgentCatalog, choice: AgentChoice): string[] {
+  const model = catalog.models.find((one) => one.id === choice.model)
+  return [
+    catalog.models.length > 0 && model === undefined && 'Model',
+    model !== undefined && model.efforts.length > 0 && choice.effort === '' && 'Effort',
+    catalog.modes.length > 0 && choice.mode === '' && 'Permission mode'
+  ].filter((field) => field !== false)
+}
+
+/**
+ * An agent of the form. Several agents may run on the same CLI, each with
+ * its own name and its own model, effort and mode.
+ */
+export interface FormAgent {
+  /** Tells the agents of the form apart while their names change. */
+  id: string
+  /** The CLI it runs on: "claude", "codex"… */
+  brand: string
+  /** What the user calls it, in the form and in the discussion. */
+  name: string
+  /** What its CLI offers, as the form read it. */
+  catalog: AgentCatalog
+  choice: AgentChoice
+}
+
+/** The key of a name: names that differ only in case or spaces are the same name. */
+const keyOf = (name: string): string => name.trim().toLowerCase()
+
+/** The first free name "<title> <number>", from 1: "Claude Code 1", "Claude Code 2"… */
+export function nextName(agents: FormAgent[], title: string): string {
+  const taken = new Set(agents.map((agent) => keyOf(agent.name)))
+  let number = 1
+  while (taken.has(keyOf(`${title} ${number}`))) number += 1
+  return `${title} ${number}`
+}
+
+/** What is wrong with the name of an agent, or undefined when nothing is. */
+export function nameProblem(agents: FormAgent[], agent: FormAgent): string | undefined {
+  if (agent.name.trim() === '') return 'Give it a name.'
+  const same = agents.filter((other) => keyOf(other.name) === keyOf(agent.name))
+  if (same.length > 1) return 'Another agent has this name.'
+  return undefined
 }

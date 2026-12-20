@@ -26,6 +26,23 @@ export function codexModels(answer: unknown): ModelOption[] {
     })
 }
 
+/**
+ * Puts on the models what the user's settings choose, as `config/read` gives
+ * them: their model is the default, and their effort goes with every model
+ * that takes it. What the settings leave out stays as `model/list` has it.
+ */
+export function codexConfigured(models: ModelOption[], answer: unknown): ModelOption[] {
+  const config = object(object(answer).config)
+  const model = text(config.model)
+  const effort = text(config.model_reasoning_effort)
+  const listed = model !== undefined && models.some((one) => one.id === model)
+  return models.map(({ isDefault, ...one }) => ({
+    ...one,
+    ...(effort !== undefined && one.efforts.includes(effort) ? { defaultEffort: effort } : {}),
+    ...((listed ? one.id === model : isDefault) ? { isDefault: true } : {})
+  }))
+}
+
 /** Reads `permissionProfile/list`: the profiles the user's settings allow. */
 export function codexModes(answer: unknown): ModeOption[] {
   return list(object(answer).data)
@@ -101,7 +118,12 @@ export async function readCodex(
       server.notify('initialized')
     })
     return await collect({
-      models: ready.then(() => allModels(server)),
+      models: ready.then(async () => {
+        const models = await allModels(server)
+        // Without the settings, the models are still there, with Codex's own defaults.
+        const config = await server.request('config/read', {}).catch(() => undefined)
+        return codexConfigured(models, config)
+      }),
       modes: ready.then(async () => codexModes(await server.request('permissionProfile/list', {}))),
       usage: ready.then(async () =>
         codexUsage(await server.request('account/rateLimits/read', null))

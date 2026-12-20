@@ -3,6 +3,7 @@ import { API_METHODS, channelOf, type Api } from '../shared/api'
 import { listAgents } from './agents/agents'
 import { readCatalog } from './agents/catalog/catalog'
 import { listFolder } from './folders'
+import { startSession } from './session/start'
 import type { RecentProjects } from './projects'
 
 /** The answers of the main process to the requests of the interface. */
@@ -31,7 +32,8 @@ export function createApi(recent: RecentProjects): Api {
       return listFolder(project, path)
     },
     agents: () => listAgents(),
-    catalog: (name) => readCatalog(name, { name: 'aivengers', version: app.getVersion() })
+    catalog: (name) => readCatalog(name, { name: 'aivengers', version: app.getVersion() }),
+    startSession: (request) => startSession(request, { isOpened: (path) => recent.has(path) })
   }
 }
 

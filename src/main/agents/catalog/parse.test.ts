@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import { agyModels, agyUsage } from './agy'
 import { claudeModels, claudeUsage } from './claude'
-import { codexModels, codexModes, codexUsage, duration } from './codex'
+import { codexConfigured, codexModels, codexModes, codexUsage, duration } from './codex'
 import { collect } from './collect'
 import { grokModels } from './grok'
 
@@ -23,6 +23,29 @@ describe('Claude Code', () => {
     expect(claudeModels(models)).toEqual([
       { id: 'opus', label: 'Opus 5.5', description: 'For complex work', efforts: ['low', 'high'] },
       { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] }
+    ])
+  })
+
+  it('names its default model once, by its name', () => {
+    const models = [
+      {
+        value: 'default',
+        resolvedModel: 'claude-opus-5-5',
+        displayName: 'Default (recommended)',
+        description: 'Opus 5.5 · For complex work'
+      },
+      { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '' },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: ''
+      }
+    ] as ModelInfo[]
+
+    expect(claudeModels(models)).toEqual([
+      { id: 'opus', label: 'Opus 5.5', efforts: [], isDefault: true },
+      { id: 'haiku', label: 'Haiku 5.5', efforts: [] }
     ])
   })
 
@@ -158,6 +181,40 @@ describe('Codex', () => {
         isDefault: true
       }
     ])
+  })
+
+  it("takes the user's model and effort from the settings, and Codex's own where they say none", () => {
+    const models = [
+      {
+        id: 'astra',
+        label: 'Astra',
+        efforts: ['low', 'high'],
+        defaultEffort: 'low',
+        isDefault: true
+      },
+      { id: 'terra', label: 'Terra', efforts: ['low', 'high'], defaultEffort: 'low' },
+      { id: 'luna', label: 'Luna', efforts: ['low', 'medium'], defaultEffort: 'medium' }
+    ]
+
+    expect(
+      codexConfigured(models, { config: { model: 'terra', model_reasoning_effort: 'high' } })
+    ).toEqual([
+      { id: 'astra', label: 'Astra', efforts: ['low', 'high'], defaultEffort: 'high' },
+      {
+        id: 'terra',
+        label: 'Terra',
+        efforts: ['low', 'high'],
+        defaultEffort: 'high',
+        isDefault: true
+      },
+      // It does not take "high": its own default stays.
+      { id: 'luna', label: 'Luna', efforts: ['low', 'medium'], defaultEffort: 'medium' }
+    ])
+    // Settings that say nothing, or that could not be read, leave Codex's own.
+    expect(codexConfigured(models, { config: { model: null } })).toEqual(models)
+    expect(codexConfigured(models, undefined)).toEqual(models)
+    // A model the list does not show cannot be the default: Codex's own stays.
+    expect(codexConfigured(models, { config: { model: 'hidden' } })).toEqual(models)
   })
 
   it('lists the permission profiles the settings allow, named without their ":"', () => {

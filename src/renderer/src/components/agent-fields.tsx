@@ -9,24 +9,27 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { effortWith, type AgentChoice } from '@/lib/agent-choice'
-
-/** A Select cannot hold an empty value: this one stands for "the CLI decides". */
-const DEFAULT = '__default__'
+import { cn } from '@/lib/utils'
 
 interface Choice {
   value: string
   label: string
 }
 
-/** The model, effort and permission mode of one agent, each as its CLI lists them. */
+/**
+ * The model, effort and permission mode of one agent, each as its CLI lists
+ * them. A field not chosen yet shows "Choose…".
+ */
 export function AgentFields({
   catalog,
   value,
-  onChange
+  onChange,
+  className
 }: {
   catalog: AgentCatalog
   value: AgentChoice
   onChange: (choice: AgentChoice) => void
+  className?: string
 }): React.JSX.Element {
   const id = useId()
   const model = catalog.models.find((one) => one.id === value.model)
@@ -37,6 +40,8 @@ export function AgentFields({
     label: string
     value: string
     choices: Choice[]
+    /** Why it cannot be chosen yet: it shows, locked, with these words. */
+    waiting?: string
     pick: (next: string) => AgentChoice
   }[] = [
     {
@@ -56,45 +61,38 @@ export function AgentFields({
     {
       key: 'effort',
       label: 'Effort',
-      value: value.effort || DEFAULT,
-      // A model with a default effort of its own has no "Default": that one is chosen.
-      choices:
-        efforts.length === 0
-          ? []
-          : [
-              ...(model?.defaultEffort === undefined ? [{ value: DEFAULT, label: 'Default' }] : []),
-              ...efforts.map((effort) => ({ value: effort, label: effort }))
-            ],
-      pick: (next) => ({ ...value, effort: next === DEFAULT ? '' : next })
+      value: value.effort,
+      choices: efforts.map((effort) => ({ value: effort, label: effort })),
+      // The efforts are those of the model: until one is chosen, there is no list yet.
+      ...(model === undefined && catalog.models.some((one) => one.efforts.length > 0)
+        ? { waiting: 'Choose a model first' }
+        : {}),
+      pick: (next) => ({ ...value, effort: next })
     },
     {
       key: 'mode',
       label: 'Permission mode',
-      value: value.mode || DEFAULT,
-      choices:
-        catalog.modes.length === 0
-          ? []
-          : [
-              { value: DEFAULT, label: 'Default' },
-              ...catalog.modes.map((mode) => ({ value: mode.id, label: mode.label }))
-            ],
-      pick: (next) => ({ ...value, mode: next === DEFAULT ? '' : next })
+      value: value.mode,
+      choices: catalog.modes.map((mode) => ({ value: mode.id, label: mode.label })),
+      pick: (next) => ({ ...value, mode: next })
     }
   ]
 
   return (
-    <div className="flex flex-wrap gap-4">
+    <div className={cn('flex flex-wrap gap-4', className)}>
       {fields
-        .filter((field) => field.choices.length > 0)
+        .filter((field) => field.choices.length > 0 || field.waiting !== undefined)
         .map((field) => (
-          <div key={field.key} className="flex flex-col gap-2">
+          // Each field takes an even share of the line.
+          <div key={field.key} className="flex min-w-44 flex-1 flex-col gap-2">
             <Label htmlFor={`${id}-${field.key}`}>{field.label}</Label>
             <Select
               value={field.value}
+              disabled={field.waiting !== undefined}
               onValueChange={(next) => next !== field.value && onChange(field.pick(next))}
             >
-              <SelectTrigger id={`${id}-${field.key}`} className="min-w-44">
-                <SelectValue />
+              <SelectTrigger id={`${id}-${field.key}`} className="w-full">
+                <SelectValue placeholder={field.waiting ?? 'Choose…'} />
               </SelectTrigger>
               <SelectContent>
                 {field.choices.map((choice) => (

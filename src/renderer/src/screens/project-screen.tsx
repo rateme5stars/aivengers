@@ -1,12 +1,15 @@
 import { useId, useState } from 'react'
-import { ArrowLeft, MessagesSquare } from 'lucide-react'
-import type { Project } from '@shared/api'
+import { ArrowLeft, MessagesSquare, Play } from 'lucide-react'
+import { MIN_AGENTS, type Project, type Session } from '@shared/api'
 import { AgentCards } from '@/components/agent-cards'
 import { ProjectFiles } from '@/components/project-files'
+import { StartProblems } from '@/components/start-problems'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { emptyFields, nameProblem, type FormAgent } from '@/lib/agent-choice'
+import { errorText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
 /** The first step of a setup: the card that opens the form of a new session. */
@@ -38,15 +41,61 @@ function NewSession({ onChoose }: { onChoose: () => void }): React.JSX.Element {
 /** The screen of one project, and the form of a new session. */
 export function ProjectScreen({
   project,
-  onBack
+  onBack,
+  onStart
 }: {
   project: Project
   onBack: () => void
+  /** Shows a session that started. */
+  onStart: (session: Session) => void
 }): React.JSX.Element {
   const id = useId()
   /** Whether the form of a new session shows: the screen of the project comes first. */
   const [setting, setSetting] = useState(false)
   const [shared, setShared] = useState('')
+  /** The agents of the session to start: as many as the user adds, on any CLI. */
+  const [agents, setAgents] = useState<FormAgent[]>([])
+  /** While the main process checks a start. */
+  const [busy, setBusy] = useState(false)
+  /** Why the last start failed; null when it did not. */
+  const [problems, setProblems] = useState<string[] | null>(null)
+
+  /** The first thing the start waits for, in the order of the page; none when it is ready. */
+  const missing =
+    shared.trim() === ''
+      ? 'Write what you want.'
+      : agents.length < MIN_AGENTS
+        ? `Add ${MIN_AGENTS} agents or more.`
+        : agents.some((agent) => nameProblem(agents, agent) !== undefined)
+          ? 'Give each agent a name of its own.'
+          : agents.some((agent) => emptyFields(agent.catalog, agent.choice).length > 0)
+            ? 'Choose every field left empty.'
+            : undefined
+  const ready = missing === undefined
+
+  function start(event: React.FormEvent): void {
+    event.preventDefault()
+    if (!ready || busy) return
+    setBusy(true)
+    window.api
+      .startSession({
+        project,
+        goal: shared,
+        agents: agents.map(({ brand, name, choice }) => ({ brand, name, ...choice }))
+      })
+      .then((result) =>
+        'problems' in result ? setProblems(result.problems) : onStart(result.session)
+      )
+      // Whatever goes wrong comes back in the same dialog.
+      .catch((error: unknown) => setProblems([errorText(error)]))
+      .finally(() => setBusy(false))
+  }
+
+  function openForm(): void {
+    // The cards look for the CLIs again, and the user adds the agents anew.
+    setAgents([])
+    setSetting(true)
+  }
 
   return (
     <main
@@ -65,6 +114,16 @@ export function ProjectScreen({
           <h2 className="text-lg font-semibold">{project.name}</h2>
           <p className="truncate text-sm text-muted-foreground">{project.path}</p>
         </div>
+        {/* On the right of the title: what is still missing, and the start. */}
+        {setting && (
+          <div className="ml-auto flex shrink-0 items-center gap-3">
+            {missing !== undefined && <p className="text-sm text-muted-foreground">{missing}</p>}
+            <Button type="submit" form={`${id}-form`} disabled={!ready || busy}>
+              <Play data-icon="inline-start" />
+              Start session
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* On the screen of the project: its files on the left, the start of a new session on the right. */}
@@ -75,7 +134,7 @@ export function ProjectScreen({
           <div className="min-w-0 lg:relative">
             <div className="flex flex-col gap-6 lg:absolute lg:inset-0">
               <div className="shrink-0">
-                <NewSession onChoose={() => setSetting(true)} />
+                <NewSession onChoose={openForm} />
               </div>
             </div>
           </div>
@@ -83,7 +142,7 @@ export function ProjectScreen({
       )}
 
       {/* The form stays while the user chooses again, so that nothing typed is lost. */}
-      <form className="flex flex-col gap-6" hidden={!setting}>
+      <form id={`${id}-form`} className="flex flex-col gap-6" hidden={!setting} onSubmit={start}>
         <Card>
           <CardHeader>
             <CardTitle>Idea</CardTitle>
@@ -108,8 +167,10 @@ export function ProjectScreen({
         </Card>
 
         {/* Mounted each time the form opens: the agents are looked for anew. */}
-        {setting && <AgentCards />}
+        {setting && <AgentCards agents={agents} setAgents={setAgents} />}
       </form>
+
+      <StartProblems problems={problems} onClose={() => setProblems(null)} />
     </main>
   )
 }
