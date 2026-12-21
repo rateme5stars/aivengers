@@ -121,6 +121,42 @@ describe('openAgy', () => {
     expect(ask).toHaveBeenCalledTimes(1)
   })
 
+  it('lets Antigravity read the files the user gave it without asking, and nothing more', async () => {
+    const rpc = agy()
+    const ask = vi.fn().mockResolvedValue(false)
+    const given = ['/d/s/uploads/shared']
+    await openAgy(LOCATED, SETTING, '/w', { connect: () => rpc, listen: { ask }, given })
+    // As Antigravity asks to read a file outside its folder.
+    const call = (kind: string, path: string): unknown => ({
+      toolCall: {
+        kind,
+        name: 'read_file',
+        title: `File ${path}`,
+        locations: [{ path }],
+        rawInput: { Path: path }
+      },
+      options: [
+        { optionId: 'allow', kind: 'allow_once' },
+        { optionId: 'deny', kind: 'reject_once' }
+      ]
+    })
+    expect(
+      await rpc.ask('session/request_permission', call('read', '/d/s/uploads/shared/brief.txt'))
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(ask).not.toHaveBeenCalled()
+    // Anything else is the user's to allow.
+    for (const [kind, path] of [
+      ['read', '/d/s/session.json'],
+      ['read', '/d/s/uploads/shared/../../session.json'],
+      ['edit', '/d/s/uploads/shared/brief.txt']
+    ]) {
+      expect(await rpc.ask('session/request_permission', call(kind, path))).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' }
+      })
+    }
+    expect(ask).toHaveBeenCalledTimes(3)
+  })
+
   it('asks the user what Antigravity asks permission for, and answers once, either way', async () => {
     const rpc = agy()
     const ask = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)

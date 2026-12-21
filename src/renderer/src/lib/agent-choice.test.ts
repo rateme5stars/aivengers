@@ -19,7 +19,9 @@ const agent = (id: string, name: string): FormAgent => ({
   brand: 'claude',
   name,
   catalog: CATALOG,
-  choice: { model: '', effort: '', mode: '' }
+  choice: { model: '', effort: '', mode: '' },
+  context: '',
+  files: []
 })
 
 describe('firstChoice', () => {

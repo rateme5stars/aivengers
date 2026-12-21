@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Session, SessionSnapshot } from '../../shared/api'
 import type { AgentRoad, Listener } from './agent'
 import type { Fence } from '../fence/rules'
-import { fenceNote } from '../fence/explain'
+import { fenceNote, pathRuleText } from '../fence/explain'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { AppTools } from '../tools/server'
-import { fenceTools, LiveSession, told, type Opener } from './live'
+import { fenceTools, LiveSession, told, withGiven, type Opener } from './live'
 
 const SESSION: Session = {
   id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
@@ -90,6 +90,22 @@ describe('LiveSession', () => {
     expect(turns.map((turn) => turn.text)).toEqual([SESSION.goal, SESSION.goal])
     expect(last().agents.Planner.status).toBe('working')
     expect(last().agents.Critic.activity).toEqual([{ kind: 'sent', text: SESSION.goal }])
+  })
+
+  it('gives each agent its own first message, when it has more than the goal', async () => {
+    const { open, turns } = roads()
+    const { session, last } = live(open)
+
+    session.start((agent) => `${SESSION.goal}\n\nOnly for you: ${agent.name}`)
+    await settle()
+
+    expect(turns.map((turn) => turn.text).sort()).toEqual([
+      `${SESSION.goal}\n\nOnly for you: Critic`,
+      `${SESSION.goal}\n\nOnly for you: Planner`
+    ])
+    expect(last().agents.Critic.activity).toEqual([
+      { kind: 'sent', text: `${SESSION.goal}\n\nOnly for you: Critic` }
+    ])
   })
 
   it('shows the id the CLI gives the conversation', async () => {
@@ -419,6 +435,23 @@ describe('the note of the fence', () => {
     expect(sent.at(-1)).toBe('Build a shop.')
     plain.close()
     expect(closing).toHaveBeenCalled()
+  })
+
+  it('opens to read the folders of the files the user gave the agent, as the system names them', () => {
+    const real = (path: string): string => path.replace('/home/ann', '/Users/ann')
+    const given = withGiven(fence, ['/home/ann/.aivengers/p/s/uploads/shared'], real)
+
+    expect(given.open).toEqual([
+      { path: '/Users/ann/.aivengers/p/s/uploads/shared', write: false, given: true }
+    ])
+    expect(pathRuleText(given, '/Users/ann/.aivengers/p/s/uploads/shared/mockup.png')).toBe(
+      '/Users/ann/.aivengers/p/s/uploads/shared/mockup.png: you can read, not write it. Files the user gave you: they are read, not changed.'
+    )
+    // The rest of the app's data stays closed.
+    expect(pathRuleText(given, '/Users/ann/.aivengers/p/s/session.json')).toContain(
+      'you can neither read nor write it'
+    )
+    expect(withGiven(fence, [])).toBe(fence)
   })
 
   it('gives an agent inside the fence the rules of its own fence, for a path from the project too', async () => {

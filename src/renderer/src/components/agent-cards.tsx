@@ -3,6 +3,7 @@ import { Loader2, Plus, X } from 'lucide-react'
 import type { AgentCatalog, AgentRef } from '@shared/api'
 import { AgentFields } from '@/components/agent-fields'
 import { AgentLogo } from '@/components/agent-logo'
+import { FileDrop } from '@/components/file-drop'
 import { PlanLimits } from '@/components/plan-limits'
 import { ScrollHint } from '@/components/scroll-hint'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -18,6 +19,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
+import { Textarea } from '@/components/ui/textarea'
 import { firstChoice, nameProblem, nextName, type FormAgent } from '@/lib/agent-choice'
 import { agentColor } from '@/lib/agents'
 import { errorText } from '@/lib/errors'
@@ -171,7 +173,9 @@ export function AgentCards({
                               brand: cli.name,
                               name: nextName(all, cli.title),
                               catalog,
-                              choice: firstChoice(catalog)
+                              choice: firstChoice(catalog),
+                              context: '',
+                              files: []
                             }
                           ])
                           setAdded(agentId)
@@ -222,6 +226,7 @@ export function AgentCards({
               const field = `${id}-${agent.id}`
               const problem = nameProblem(agents, agent)
               const title = clis?.find((cli) => cli.name === agent.brand)?.title ?? agent.brand
+              const who = agent.name.trim() || 'this agent'
               return (
                 <li
                   key={agent.id}
@@ -241,34 +246,53 @@ export function AgentCards({
                   >
                     <X />
                   </Button>
-                  <p className="flex items-center gap-2 text-sm font-medium text-(--who)">
-                    <AgentLogo agent={agent.brand} className="size-4" />
-                    {title}
-                  </p>
-                  {/* The name and the fields on one line, sharing it evenly, as long as there is room. */}
-                  <div className="flex flex-wrap items-start gap-4">
-                    <div className="flex min-w-44 flex-1 flex-col gap-2">
-                      <Label htmlFor={`${field}-name`}>Name</Label>
-                      <Input
-                        id={`${field}-name`}
-                        value={agent.name}
-                        aria-invalid={problem !== undefined}
-                        aria-describedby={problem && `${field}-problem`}
-                        onChange={(event) => change(agent.id, { name: event.target.value })}
-                      />
-                      {problem !== undefined && (
-                        <p id={`${field}-problem`} className="text-sm text-destructive">
-                          {problem}
-                        </p>
-                      )}
+                  {/* The whole box of an agent takes a drop of files for it. */}
+                  <FileDrop
+                    who={who}
+                    files={agent.files}
+                    onChange={(files) => change(agent.id, { files })}
+                  >
+                    <div className="flex flex-col gap-3">
+                      <p className="flex items-center gap-2 text-sm font-medium text-(--who)">
+                        <AgentLogo agent={agent.brand} className="size-4" />
+                        {title}
+                      </p>
+                      {/* The name and the fields on one line, sharing it evenly, as long as there is room. */}
+                      <div className="flex flex-wrap items-start gap-4">
+                        <div className="flex min-w-44 flex-1 flex-col gap-2">
+                          <Label htmlFor={`${field}-name`}>Name</Label>
+                          <Input
+                            id={`${field}-name`}
+                            value={agent.name}
+                            aria-invalid={problem !== undefined}
+                            aria-describedby={problem && `${field}-problem`}
+                            onChange={(event) => change(agent.id, { name: event.target.value })}
+                          />
+                          {problem !== undefined && (
+                            <p id={`${field}-problem`} className="text-sm text-destructive">
+                              {problem}
+                            </p>
+                          )}
+                        </div>
+                        <AgentFields
+                          className="contents"
+                          catalog={agent.catalog}
+                          value={agent.choice}
+                          onChange={(choice) => change(agent.id, { choice })}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <Label htmlFor={`${field}-context`}>Private context</Label>
+                        <Textarea
+                          id={`${field}-context`}
+                          className="max-h-60"
+                          value={agent.context}
+                          onChange={(event) => change(agent.id, { context: event.target.value })}
+                          placeholder={`Only ${who} sees this.`}
+                        />
+                      </div>
                     </div>
-                    <AgentFields
-                      className="contents"
-                      catalog={agent.catalog}
-                      value={agent.choice}
-                      onChange={(choice) => change(agent.id, { choice })}
-                    />
-                  </div>
+                  </FileDrop>
                 </li>
               )
             })}

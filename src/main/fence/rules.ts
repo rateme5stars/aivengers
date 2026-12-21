@@ -21,7 +21,7 @@ export interface Closed {
   dir: boolean
 }
 
-/** A path outside the project that a CLI needs. */
+/** A path outside the project that a CLI needs, or that holds files the user gave the agent. */
 export interface Opening {
   /** The real, absolute path. */
   path: string
@@ -32,6 +32,8 @@ export interface Opening {
    * ".claude.json" writes ".claude.json.lock" and a temporary copy beside it.
    */
   prefix?: boolean
+  /** It holds files the user gave the agent, not something its CLI needs. */
+  given?: boolean
 }
 
 export interface Fence {

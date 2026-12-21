@@ -1,9 +1,9 @@
-import { mkdtemp, readdir, rm } from 'fs/promises'
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '../../shared/api'
-import { SessionStore, type Saved } from './store'
+import { projectFolder, SessionStore, type Saved } from './store'
 
 let folder: string
 
@@ -60,7 +60,10 @@ describe('SessionStore', () => {
 
     vi.advanceTimersByTime(300)
 
-    expect(await readdir(dir)).toEqual([`${ID_1}.json`])
+    // A folder for the project, one for the session in it, and the session's file.
+    expect(await readdir(dir)).toEqual(['-work-site'])
+    expect(await readdir(join(dir, '-work-site'))).toEqual([ID_1])
+    expect(await readdir(join(dir, '-work-site', ID_1))).toEqual(['session.json'])
     expect((await new SessionStore(dir).read(ID_1))?.updatedAt).toBe('2026-12-19T12:00:05Z')
   })
 
@@ -101,6 +104,35 @@ describe('SessionStore', () => {
     expect(back.updatedAt).toBe('2026-12-19T12:00:00Z')
   })
 
+  it('names the folder of a project after its path, as Claude Code does', () => {
+    expect(projectFolder('/Users/ann/tea-shop')).toBe('-Users-ann-tea-shop')
+    expect(projectFolder('C:\\Users\\ann\\Dự án')).toBe('C--Users-ann-D---n')
+    // A very long path is cut, and a hash of the whole keeps two such paths apart.
+    const long = projectFolder(`/work/${'a'.repeat(300)}/one`)
+    expect(long).toHaveLength(200)
+    expect(long).not.toBe(projectFolder(`/work/${'a'.repeat(300)}/two`))
+  })
+
+  it('keeps the data where only the user can open it', async () => {
+    const dir = join(folder, 'data')
+    const store = new SessionStore(dir)
+    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.flush()
+
+    for (const one of [dir, join(dir, '-work-site'), join(dir, '-work-site', ID_1)]) {
+      expect((await stat(one)).mode & 0o777).toBe(0o700)
+    }
+  })
+
+  it('lists only the sessions of the project, when another path gives the same folder', async () => {
+    const store = new SessionStore(join(folder, 'sessions'))
+    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.save(saved(ID_2, '/work-site', '2026-12-19T13:00:00Z'))
+
+    expect((await store.list('/work/site')).map((info) => info.id)).toEqual([ID_1])
+    expect((await store.list('/work-site')).map((info) => info.id)).toEqual([ID_2])
+  })
+
   it('lists nothing before the first session', async () => {
     expect(await new SessionStore(join(folder, 'none')).list('/work/site')).toEqual([])
   })
@@ -116,6 +148,36 @@ describe('SessionStore', () => {
     store.flush()
 
     expect(await store.list('/work/site')).toEqual([])
+  })
+
+  it('deletes the folder of a session with all it holds, and the project folder with its last session', async () => {
+    const dir = join(folder, 'sessions')
+    const store = new SessionStore(dir)
+    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.save(saved(ID_2, '/work/site', '2026-12-19T12:00:00Z'))
+    store.flush()
+    await mkdir(join(dir, '-work-site', ID_1, 'uploads'))
+    await writeFile(join(dir, '-work-site', ID_1, 'uploads', 'mockup.png'), 'png')
+
+    await store.remove(ID_1)
+    expect(await readdir(join(dir, '-work-site'))).toEqual([ID_2])
+
+    await store.remove(ID_2)
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('keeps the files of a session in its folder, and takes away what a session that never started left', async () => {
+    const dir = join(folder, 'data')
+    const store = new SessionStore(dir)
+    const { session } = saved(ID_1, '/work/site', '2026-12-19T12:00:00Z')
+
+    expect(store.uploadsOf(session, 'shared')).toBe(
+      join(dir, '-work-site', ID_1, 'uploads', 'shared')
+    )
+
+    await mkdir(store.uploadsOf(session, 'shared'), { recursive: true })
+    await store.discard(session)
+    expect(await readdir(dir)).toEqual([])
   })
 
   it('takes no id it did not make: an id is never a path', async () => {

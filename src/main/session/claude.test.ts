@@ -116,6 +116,16 @@ describe('openClaude', () => {
     expect(claude.options().allowedTools).toEqual(['mcp__aivengers__rules'])
   })
 
+  it('lets Claude Code read the files the user gave the agent without asking', () => {
+    const claude = fake(() => [])
+    openClaude(LOCATED, SETTING, '/w', { query: claude.query, given: ['/d/s/uploads/shared'] })
+    expect(claude.options().additionalDirectories).toEqual(['/d/s/uploads/shared'])
+
+    const plain = fake(() => [])
+    openClaude(LOCATED, SETTING, '/w', { query: plain.query })
+    expect(plain.options().additionalDirectories).toBeUndefined()
+  })
+
   it('leaves out what was not chosen, and keeps no conversation when told', () => {
     const claude = fake(() => [])
     openClaude(LOCATED, { ...SETTING, model: '', effort: '', mode: '' }, '/w', {

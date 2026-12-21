@@ -270,6 +270,52 @@ describe('ProjectScreen', () => {
       })
     })
 
+    it('sends the files every agent gets with what the user wants', async () => {
+      const { user } = await openForm(async () => ({ session: SESSION }))
+      window.api.pickFiles = vi.fn().mockResolvedValue(['/Users/ann/mockup.png'])
+      await user.type(screen.getByRole('textbox', { name: 'What you want' }), 'A shop')
+      await user.click(screen.getByRole('button', { name: 'Attach files for every agent…' }))
+      expect(await screen.findByText('mockup.png')).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Start session' }))
+
+      expect(window.api.startSession).toHaveBeenCalledWith(
+        expect.objectContaining({ goal: 'A shop', files: ['/Users/ann/mockup.png'] })
+      )
+    })
+
+    it('sends what only one agent is told and given, and nothing for the others', async () => {
+      const { user } = await openForm(async () => ({ session: SESSION }))
+      window.api.pickFiles = vi.fn().mockResolvedValue(['/Users/ann/costs.xlsx'])
+      await user.type(screen.getByRole('textbox', { name: 'What you want' }), 'A shop')
+      const [first] = screen.getAllByRole('textbox', { name: 'Private context' })
+      expect(first).toHaveAttribute('placeholder', 'Only Claude Code 1 sees this.')
+      await user.type(first, 'Look at the prices.')
+      await user.click(screen.getByRole('button', { name: 'Attach files for Claude Code 1…' }))
+      expect(
+        await screen.findByRole('list', { name: 'Files attached for Claude Code 1' })
+      ).toHaveTextContent('costs.xlsx')
+
+      await user.click(screen.getByRole('button', { name: 'Start session' }))
+
+      expect(window.api.startSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agents: [
+            {
+              brand: 'claude',
+              name: 'Claude Code 1',
+              model: 'opus',
+              effort: '',
+              mode: 'plan',
+              context: 'Look at the prices.',
+              files: ['/Users/ann/costs.xlsx']
+            },
+            { brand: 'claude', name: 'Claude Code 2', model: 'opus', effort: '', mode: 'plan' }
+          ]
+        })
+      )
+    })
+
     it('needs two agents or more, each with every field chosen and a name of its own', async () => {
       const { user } = await openForm(async () => ({ session: SESSION }), false)
       await user.type(screen.getByRole('textbox', { name: 'What you want' }), 'A shop')

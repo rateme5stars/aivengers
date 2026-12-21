@@ -1,9 +1,16 @@
+import { createHash } from 'crypto'
 import { mkdirSync, renameSync, writeFileSync } from 'fs'
-import { readdir, readFile, rm } from 'fs/promises'
+import { readdir, readFile, rm, rmdir } from 'fs/promises'
 import { join } from 'path'
 import type { AgentView, Session, SessionInfo } from '../../shared/api'
 
-// Where the sessions are kept: one file each, in the app's own data folder.
+// Where the sessions are kept: in the app's own data folder, a folder for each
+// project and in it one for each session:
+//
+//   <data>/<project>/<session id>/session.json
+//   <data>/<project>/<session id>/uploads/shared/   the files every agent was given
+//   <data>/<project>/<session id>/uploads/<agent>/  the files only that agent was given
+//
 // Nothing goes into the project folder.
 
 /** A kept session: how it was set up, and what each agent was sent and did. */
@@ -27,10 +34,34 @@ export function sessionTitle(session: Session): string {
 /** How long a change waits for the next before the session is written. */
 const WAIT_MS = 300
 
+/** The file of a session, in its folder. */
+const FILE = 'session.json'
+
+/** The longest name of a project's folder, in characters: far below what a system takes. */
+const FOLDER_MAX = 200
+
+/**
+ * The folder of a project in the data folder: its path, with every character
+ * but a letter or a digit of English as "-", as Claude Code names the folders
+ * of its projects. "/Users/ann/shop" is "-Users-ann-shop". Two paths may give
+ * the same name: each session is in a folder of its own all the same.
+ */
+export function projectFolder(path: string): string {
+  const name = path.replace(/[^A-Za-z0-9]/g, '-')
+  if (name.length <= FOLDER_MAX) return name
+  // A very long path keeps its start, and a hash of the whole tells it apart.
+  const hash = createHash('sha256').update(path).digest('hex').slice(0, 8)
+  return `${name.slice(0, FOLDER_MAX - 9)}-${hash}`
+}
+
+/** A folder of the app's data: only the user can open it. */
+const PRIVATE = 0o700
+
 export class SessionStore {
   /** The changes not written yet, by session. */
   private readonly waiting = new Map<string, { saved: Saved; timer: NodeJS.Timeout }>()
 
+  /** @param dir The app's data folder. */
   constructor(private readonly dir: string) {}
 
   /** Keeps a session. Changes come often while agents work: they are written together. */
@@ -47,9 +78,10 @@ export class SessionStore {
       if (waiting === undefined) continue
       clearTimeout(waiting.timer)
       this.waiting.delete(key)
-      mkdirSync(this.dir, { recursive: true })
+      const folder = this.folderOf(waiting.saved.session)
+      mkdirSync(folder, { recursive: true, mode: PRIVATE })
       // A whole file or none: a file half written would lose the session.
-      const file = this.fileOf(key)
+      const file = join(folder, FILE)
       writeFileSync(`${file}.tmp`, JSON.stringify(waiting.saved))
       renameSync(`${file}.tmp`, file)
     }
@@ -59,30 +91,20 @@ export class SessionStore {
     const key = this.idOf(id)
     const waiting = this.waiting.get(key)
     if (waiting !== undefined) return waiting.saved
-    try {
-      return JSON.parse(await readFile(this.fileOf(key), 'utf8')) as Saved
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw error
-    }
+    const folder = await this.find(key)
+    return folder === undefined ? undefined : this.readIn(folder)
   }
 
   /** The kept sessions of a project, the most recent first. */
   async list(project: string): Promise<SessionInfo[]> {
     this.flush()
-    let names: string[]
-    try {
-      names = await readdir(this.dir)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw error
-    }
+    const folder = join(this.dir, projectFolder(project))
     const infos: SessionInfo[] = []
-    for (const name of names) {
-      const id = name.replace(/\.json$/, '')
-      if (!name.endsWith('.json') || !ID.test(id)) continue
+    for (const id of await names(folder)) {
+      if (!ID.test(id)) continue
       // A file that cannot be read is not shown, and the others still are.
-      const saved = await this.read(id).catch(() => undefined)
+      const saved = await this.readIn(join(folder, id)).catch(() => undefined)
+      // Another path may give the same folder: its sessions are not this project's.
       if (saved === undefined || saved.session.project.path !== project) continue
       infos.push(this.infoOf(id, saved))
     }
@@ -106,11 +128,20 @@ export class SessionStore {
     return this.infoOf(key, renamed)
   }
 
+  /** Deletes a session with all its folder holds. */
   async remove(id: string): Promise<void> {
     const key = this.idOf(id)
     clearTimeout(this.waiting.get(key)?.timer)
     this.waiting.delete(key)
-    await rm(this.fileOf(key), { force: true })
+    const folder = await this.find(key)
+    if (folder !== undefined) await removeFolder(folder)
+  }
+
+  /** Deletes what a session that never started left: its files, given before it was kept. */
+  async discard(session: Session): Promise<void> {
+    clearTimeout(this.waiting.get(session.id)?.timer)
+    this.waiting.delete(session.id)
+    await removeFolder(this.folderOf(session))
   }
 
   private infoOf(id: string, saved: Saved): SessionInfo {
@@ -130,7 +161,47 @@ export class SessionStore {
     return id
   }
 
-  private fileOf(id: string): string {
-    return join(this.dir, `${id}.json`)
+  /** The folder of a session's files for `scope`: every agent, or one. */
+  uploadsOf(session: Session, scope: string): string {
+    return join(this.folderOf(session), 'uploads', scope)
+  }
+
+  private folderOf(session: Session): string {
+    return join(this.dir, projectFolder(session.project.path), this.idOf(session.id))
+  }
+
+  /** The folder of a session that is written, whatever its project. */
+  private async find(id: string): Promise<string | undefined> {
+    for (const project of await names(this.dir)) {
+      const folder = join(this.dir, project, id)
+      if ((await names(folder)).includes(FILE)) return folder
+    }
+    return undefined
+  }
+
+  private async readIn(folder: string): Promise<Saved | undefined> {
+    try {
+      return JSON.parse(await readFile(join(folder, FILE), 'utf8')) as Saved
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+  }
+}
+
+/** Deletes the folder of a session, and the folder of its project with its last session. */
+async function removeFolder(folder: string): Promise<void> {
+  await rm(folder, { recursive: true, force: true })
+  await rmdir(join(folder, '..')).catch(() => undefined)
+}
+
+/** The names in a folder; none when it is not there or is not a folder. */
+async function names(folder: string): Promise<string[]> {
+  try {
+    return await readdir(folder)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return []
+    throw error
   }
 }

@@ -1,10 +1,11 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   API_METHODS,
   channelOf,
   SNAPSHOT_CHANNEL,
   type Api,
   type ApiEvents,
+  type ApiLocal,
   type SessionSnapshot
 } from '../shared/api'
 
@@ -27,4 +28,8 @@ const events: ApiEvents = {
   }
 }
 
-contextBridge.exposeInMainWorld('api', { ...api, ...events })
+const local: ApiLocal = {
+  pathOf: (file) => webUtils.getPathForFile(file)
+}
+
+contextBridge.exposeInMainWorld('api', { ...api, ...events, ...local })

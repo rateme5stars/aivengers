@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { stat } from 'fs/promises'
+import { join } from 'path'
 import {
   API_METHODS,
   channelOf,
@@ -7,7 +8,8 @@ import {
   type AgentView,
   type Api,
   type Session,
-  type SessionSnapshot
+  type SessionSnapshot,
+  type StartRequest
 } from '../shared/api'
 import { listAgents } from './agents/agents'
 import { readCatalog } from './agents/catalog/catalog'
@@ -17,6 +19,7 @@ import { forget } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
 import { startSession } from './session/start'
 import type { SessionStore } from './session/store'
+import { agentFolders, copyUploads, firstMessage, SHARED } from './session/uploads'
 import type { RecentProjects } from './projects'
 
 /** Sends a new snapshot of the session to the window. */
@@ -37,6 +40,54 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     return live.run
   }
 
+  /** Where each agent's own files are in a session, by the name of the agent. */
+  function ownFolders(session: Session): Map<string, string> {
+    const names = session.agents.map((agent) => agent.name)
+    const folders = agentFolders(names)
+    return new Map(names.map((name, index) => [name, store.uploadsOf(session, folders[index])]))
+  }
+
+  /**
+   * The folders of the files an agent of a session was given, which it reads:
+   * those given to every agent, and its own.
+   */
+  function givenTo(session: Session, name: string): string[] {
+    const agent = session.agents.find((one) => one.name === name)
+    return [
+      ...(session.files?.length ? [store.uploadsOf(session, SHARED)] : []),
+      ...(agent?.files?.length ? [ownFolders(session).get(name)!] : [])
+    ]
+  }
+
+  /** The first message of an agent: the goal, with what it was given, each file by its whole path. */
+  function firstOf(session: Session, agent: Session['agents'][number]): string {
+    const shared = store.uploadsOf(session, SHARED)
+    const own = ownFolders(session).get(agent.name)!
+    return firstMessage(session.goal, {
+      shared: (session.files ?? []).map((name) => join(shared, name)),
+      ...(agent.context === undefined ? {} : { context: agent.context }),
+      own: (agent.files ?? []).map((name) => join(own, name))
+    })
+  }
+
+  /** Copies what the user gave with the goal into the session, each agent's own apart. */
+  async function copyGiven(request: StartRequest, session: Session): Promise<Session> {
+    const files = request.files ?? []
+    const shared =
+      files.length > 0 ? await copyUploads(files, store.uploadsOf(session, SHARED)) : []
+    const folders = ownFolders(session)
+    const agents: Session['agents'] = []
+    for (const agent of session.agents) {
+      const own = agent.files ?? []
+      agents.push(
+        own.length > 0
+          ? { ...agent, files: await copyUploads(own, folders.get(agent.name)!) }
+          : agent
+      )
+    }
+    return { ...session, ...(shared.length > 0 ? { files: shared } : {}), agents }
+  }
+
   /** Runs a session: each change goes to the window, and is kept. */
   function begin(session: Session, kept?: Record<string, AgentView>): LiveSession {
     end()
@@ -49,7 +100,11 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         keep(snapshot)
       },
       // Each CLI starts inside the fence of the project, as the user ticked it then.
-      roadOpener(() => recent.closed(session.project.path)),
+      // Each agent reads the files it was given.
+      roadOpener(
+        () => recent.closed(session.project.path),
+        (agent) => givenTo(session, agent.name)
+      ),
       kept
     )
     live = { session, run }
@@ -102,10 +157,30 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     }),
     agents: () => listAgents(),
     catalog: (name) => readCatalog(name, { name: 'aivengers', version: app.getVersion() }),
+    async pickFiles() {
+      const options: Electron.OpenDialogOptions = {
+        title: 'Attach files',
+        properties: ['openFile', 'multiSelections']
+      }
+      const window = BrowserWindow.getFocusedWindow()
+      const result = window
+        ? await dialog.showOpenDialog(window, options)
+        : await dialog.showOpenDialog(options)
+      return result.canceled ? [] : result.filePaths
+    },
     async startSession(request) {
       const result = await startSession(request, { isOpened: (path) => recent.has(path) })
-      if ('session' in result) begin(result.session).start()
-      return result
+      if (!('session' in result)) return result
+      // The session keeps its own copy of the files: the user may move or change them.
+      let session: Session
+      try {
+        session = await copyGiven(request, result.session)
+      } catch (error) {
+        await store.discard(result.session)
+        return { problems: [`The files could not be copied: ${reason(error)}`] }
+      }
+      begin(session).start((agent) => firstOf(session, agent))
+      return { session }
     },
     say: async (agent, text) => running().say(agent, text),
     stopAgent: (agent) => running().stop(agent),

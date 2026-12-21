@@ -257,7 +257,16 @@ export function SessionScreen({
             </Alert>
           )}
           {shown === undefined ? (
-            <Discussion messages={[{ seq: 1, body: session.goal, time: session.startedAt }]} />
+            <Discussion
+              messages={[
+                {
+                  seq: 1,
+                  body: session.goal,
+                  time: session.startedAt,
+                  ...(session.files === undefined ? {} : { files: session.files })
+                }
+              ]}
+            />
           ) : (
             <AgentChat
               key={shown.name}

@@ -1,6 +1,6 @@
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 // A stand-in for Antigravity's CLI, `agy`, in the tests of the whole app. It
 // answers what the app asks of agy, from a script, and calls no model. The
@@ -8,7 +8,10 @@ import { join } from 'node:path'
 // runs it as it is, and it takes nothing but what node has built in.
 //
 // Its script, in a conversation (`agy acp`):
-// - the first message gets "Hello, I read your goal.";
+// - the first message gets "Hello, I read your goal."; it reads each file the
+//   message lists as given to every agent or to it alone, and the file of the
+//   session two folders above them, and notes which it could read;
+// - "read <path>" reads that file, and notes whether it could;
 // - the first after the conversation is resumed gets "I go on with our conversation.";
 // - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed:
 //   inside the app's fence the project is read-only, and it says the file was not made;
@@ -21,6 +24,32 @@ import { join } from 'node:path'
  */
 function note(line: string): void {
   appendFileSync(join(homedir(), '.gemini', 'fake-agy.log'), `${line}\n`)
+}
+
+/** Reads a file, and notes whether it could. */
+function tryRead(path: string): void {
+  let read = true
+  try {
+    readFileSync(path)
+  } catch {
+    read = false
+  }
+  note(`read ${basename(path)} ${read ? 'yes' : 'no'}`)
+}
+
+/** Reads the files a message lists as given, and the session's own file beside them. */
+function readGiven(message: string): void {
+  const listed = (heading: string): string[] =>
+    (message.split(heading)[1]?.split('\n\n')[0]?.split('\n') ?? []).flatMap(
+      (line) => /^- (\/.+)$/.exec(line)?.[1] ?? []
+    )
+  const paths = [
+    ...listed('Files the user gave every agent.'),
+    ...listed('Files only you were given:')
+  ]
+  if (paths.length === 0) return
+  for (const path of paths) tryRead(path)
+  tryRead(join(dirname(dirname(dirname(paths[0]))), 'session.json'))
 }
 
 /** One JSON-RPC message, in either way. */
@@ -145,9 +174,13 @@ function acp(): void {
       } else {
         say('Refused: ', 'I made nothing.')
       }
+    } else if (/^read \//.test(message)) {
+      tryRead(message.slice('read '.length).trim())
+      say('I tried ', 'to read it.')
     } else if (resumed && turns === 1) {
       say('I go on with ', 'our conversation.')
     } else if (turns === 1) {
+      readGiven(message)
       say('Hello, ', 'I read your goal.')
     } else {
       say('I read ', 'your message.')

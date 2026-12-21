@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import { stat } from 'fs/promises'
 import { MIN_AGENTS, type Session, type StartRequest, type StartResult } from '../../shared/api'
 import { AGENTS, locateAgents, type Located } from '../agents/agents'
+import { uploadProblems } from './uploads'
 
 /** What a start needs from the computer; the tests give their own. */
 export interface StartPlace {
@@ -60,6 +61,13 @@ export async function startSession(
     seen.add(key)
   }
 
+  // The files are copied when it starts: each must still be there.
+  problems.push(...(await uploadProblems(request.files ?? [])))
+  for (const [index, setting] of request.agents.entries()) {
+    const said = await uploadProblems(setting.files ?? [])
+    problems.push(...said.map((problem) => `${names[index] || 'An agent'}: ${problem}`))
+  }
+
   // Each CLI once, however many agents run on it.
   const located = await locate()
   const brands = [...new Set(request.agents.map((setting) => setting.brand))]
@@ -72,9 +80,12 @@ export async function startSession(
   }
 
   if (problems.length > 0) return { problems }
-  const agents: Session['agents'] = request.agents.map((setting, index) => ({
+  const agents: Session['agents'] = request.agents.map(({ context, files, ...setting }, index) => ({
     ...setting,
     name: names[index],
+    // What only it is told and given, when there is something.
+    ...(context?.trim() ? { context: context.trim() } : {}),
+    ...(files?.length ? { files } : {}),
     title: AGENTS.find((one) => one.name === setting.brand)!.title
   }))
   return {

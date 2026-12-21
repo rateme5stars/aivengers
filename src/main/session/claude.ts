@@ -122,6 +122,8 @@ export interface ClaudeWays {
   fence?: Fence
   /** The app's tools for the agent. */
   tools?: AgentToolsServer
+  /** The folders of the files the user gave the agent: it reads them without asking. */
+  given?: string[]
 }
 
 /**
@@ -168,7 +170,7 @@ export function openClaude(
   located: Located,
   setting: AgentSetting,
   cwd: string,
-  { query = sdkQuery, keep = true, listen = {}, resume, fence, tools }: ClaudeWays = {}
+  { query = sdkQuery, keep = true, listen = {}, resume, fence, tools, given = [] }: ClaudeWays = {}
 ): AgentRoad {
   const input = inbox()
   /** The id of the conversation, as Claude Code last told it. */
@@ -203,7 +205,9 @@ export function openClaude(
       ...(keep ? {} : { persistSession: false }),
       ...(resume === undefined ? {} : { resume }),
       ...(fence === undefined ? {} : fencedClaude(fence)),
-      ...(tools === undefined ? {} : claudeTools(tools))
+      ...(tools === undefined ? {} : claudeTools(tools)),
+      // Outside the project, Claude Code asks before it reads: not these.
+      ...(given.length === 0 ? {} : { additionalDirectories: given })
     }
   })
   const answers = session[Symbol.asyncIterator]()

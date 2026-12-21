@@ -8,6 +8,7 @@ import {
   type SessionInfo
 } from '@shared/api'
 import { AgentCards } from '@/components/agent-cards'
+import { FileDrop } from '@/components/file-drop'
 import { ProjectFiles } from '@/components/project-files'
 import { SessionList } from '@/components/session-list'
 import { StartProblems } from '@/components/start-problems'
@@ -63,6 +64,8 @@ export function ProjectScreen({
   /** Whether the form of a new session shows: the screen of the project comes first. */
   const [setting, setSetting] = useState(false)
   const [shared, setShared] = useState('')
+  /** The files every agent gets with the goal, where they are on this computer. */
+  const [files, setFiles] = useState<string[]>([])
   /** The agents of the session to start: as many as the user adds, on any CLI. */
   const [agents, setAgents] = useState<FormAgent[]>([])
   /** While the main process checks a start. */
@@ -147,7 +150,15 @@ export function ProjectScreen({
       .startSession({
         project,
         goal: shared,
-        agents: agents.map(({ brand, name, choice }) => ({ brand, name, ...choice }))
+        ...(files.length > 0 ? { files } : {}),
+        agents: agents.map(({ brand, name, choice, context, files }) => ({
+          brand,
+          name,
+          ...choice,
+          // What only this agent is told and given, when there is something.
+          ...(context.trim() === '' ? {} : { context }),
+          ...(files.length === 0 ? {} : { files })
+        }))
       })
       .then((result) =>
         'problems' in result
@@ -229,21 +240,24 @@ export function ProjectScreen({
           <CardHeader>
             <CardTitle>Idea</CardTitle>
             <CardDescription>
-              Every agent sees this text. Give as much or as little as you know: the agents ask what
-              only you can say, and the session ends with a plan of the project.
+              Every agent sees this text and the files with it. Give as much or as little as you
+              know: the agents ask what only you can say, and the session ends with a plan of the
+              project.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex flex-col gap-2">
               <Label htmlFor={`${id}-shared`}>What you want</Label>
-              <Textarea
-                id={`${id}-shared`}
-                className="max-h-80"
-                required
-                value={shared}
-                onChange={(event) => setShared(event.target.value)}
-                placeholder="Describe what you want. Name a technology or a rule only if you want to fix it."
-              />
+              <FileDrop who="every agent" files={files} onChange={setFiles}>
+                <Textarea
+                  id={`${id}-shared`}
+                  className="max-h-80"
+                  required
+                  value={shared}
+                  onChange={(event) => setShared(event.target.value)}
+                  placeholder="Describe what you want. Name a technology or a rule only if you want to fix it."
+                />
+              </FileDrop>
             </div>
           </CardContent>
         </Card>

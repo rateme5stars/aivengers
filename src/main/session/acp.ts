@@ -1,8 +1,9 @@
+import { posix } from 'path'
 import type { AgentChange, PermissionAsk } from '../../shared/api'
 import { list, object, text } from '../agents/catalog/collect'
 import type { Rpc } from '../agents/json-lines'
 import { RULES_TOOL } from '../fence/explain'
-import type { Fence } from '../fence/rules'
+import { within, type Fence } from '../fence/rules'
 import type { AgentRoad, AgentToolsServer, Listener } from './agent'
 
 // Antigravity and Grok are reached through the Agent Client Protocol:
@@ -50,6 +51,25 @@ export function callsAppTool(call: unknown, server: string): boolean {
   )
 }
 
+/**
+ * Whether a tool call only reads, and only in `folders`: the files the user
+ * gave the agent, which it reads without asking.
+ */
+export function readsGiven(call: unknown, folders: string[]): boolean {
+  const given = object(call)
+  const paths = list(given.locations).map((location) => text(object(location).path))
+  return (
+    given.kind === 'read' &&
+    paths.length > 0 &&
+    paths.every(
+      (path) =>
+        path !== undefined &&
+        posix.isAbsolute(path) &&
+        folders.some((folder) => within(folder, posix.resolve(path)))
+    )
+  )
+}
+
 /** A conversation as the CLI opened it. */
 export interface AcpSession {
   rpc: Rpc
@@ -83,6 +103,8 @@ export interface AcpWays {
   fence?: Fence
   /** The app's tools for the agent. */
   tools?: AgentToolsServer
+  /** The folders of the files the user gave the agent: it reads them without asking. */
+  given?: string[]
 }
 
 /** Opens a conversation over `rpc`, in `cwd`, with the setting of the agent. */
@@ -91,7 +113,7 @@ export async function openAcp(
   cwd: string,
   cli: AcpCli,
   setting: AgentChange,
-  { resume, listen = {}, tools }: AcpWays = {}
+  { resume, listen = {}, tools, given: folders = [] }: AcpWays = {}
 ): Promise<AgentRoad> {
   /** What the agent writes comes in pieces: they make one text until it does something else. */
   let words = ''
@@ -109,9 +131,12 @@ export async function openAcp(
     const given = object(params)
     flush()
     const asked = acpAsk(given.toolCall)
-    // The app's own tools only tell: they need nobody's leave.
+    // The app's own tools only tell, and the files the user gave are there to
+    // be read: they need nobody's leave.
     const allowed =
-      cli.allows?.() === true || (tools !== undefined && callsAppTool(given.toolCall, tools.name))
+      cli.allows?.() === true ||
+      (tools !== undefined && callsAppTool(given.toolCall, tools.name)) ||
+      readsGiven(given.toolCall, folders)
         ? true
         : listen.ask === undefined
           ? false

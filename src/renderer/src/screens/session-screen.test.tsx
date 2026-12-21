@@ -74,10 +74,10 @@ function planner(
   act(() => push({ version: version++, agents: { Planner: view(status, activity, more) } }))
 }
 
-function show(onClose = vi.fn()): void {
+function show(onClose = vi.fn(), shown: Session = session): void {
   render(
     <TooltipProvider>
-      <SessionScreen session={session} catalogs={{ claude: CATALOG }} onClose={onClose} />
+      <SessionScreen session={shown} catalogs={{ claude: CATALOG }} onClose={onClose} />
     </TooltipProvider>
   )
 }
@@ -94,6 +94,19 @@ describe('SessionScreen', () => {
       'aria-current',
       'page'
     )
+  })
+
+  it('shows the files every agent got with the goal, by name', () => {
+    show(vi.fn(), { ...session, files: ['mockup.png', 'spec.pdf'] })
+
+    const files = screen.getByRole('list', { name: 'Files with the message' })
+    expect(
+      within(files)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toEqual(['mockup.png', 'spec.pdf'])
+    // They only show: the session keeps them.
+    expect(within(files).queryByRole('button')).not.toBeInTheDocument()
   })
 
   it('names the app and the project at the foot of the sidebar', () => {

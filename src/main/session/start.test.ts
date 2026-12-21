@@ -50,6 +50,52 @@ describe('startSession', () => {
     })
   })
 
+  it('says when a file given with the goal is gone since the form took it', async () => {
+    const result = await startSession(
+      { ...REQUEST, files: ['/nowhere/aivengers-test/mockup.png'] },
+      place(['claude', 'agy'])
+    )
+
+    expect(result).toEqual({
+      problems: ['“mockup.png” is not there any more: /nowhere/aivengers-test/mockup.png']
+    })
+  })
+
+  it('keeps what only an agent is told and given, and names the agent whose file is gone', async () => {
+    const [planner, critic, third] = REQUEST.agents
+    const ok = await startSession(
+      {
+        ...REQUEST,
+        agents: [
+          { ...planner, context: '  Look at the prices.  ', files: [] },
+          { ...critic, context: '  ' },
+          third
+        ]
+      },
+      place(['claude', 'agy'])
+    )
+    if (!('session' in ok)) throw new Error('It should start.')
+    expect(ok.session.agents[0]).toEqual({
+      ...planner,
+      name: 'Planner',
+      context: 'Look at the prices.',
+      title: 'Claude Code'
+    })
+    expect(ok.session.agents[0]).not.toHaveProperty('files')
+    expect(ok.session.agents[1]).not.toHaveProperty('context')
+
+    const gone = await startSession(
+      {
+        ...REQUEST,
+        agents: [planner, { ...critic, files: ['/nowhere/aivengers-test/costs.xlsx'] }, third]
+      },
+      place(['claude', 'agy'])
+    )
+    expect(gone).toEqual({
+      problems: ['Critic: “costs.xlsx” is not there any more: /nowhere/aivengers-test/costs.xlsx']
+    })
+  })
+
   it('says when the folder of the project is gone', async () => {
     const result = await startSession(
       REQUEST,

@@ -66,15 +66,27 @@ export function fenceTools(fence: Fence, tools: AppTools = appTools): Promise<To
   })
 }
 
+/** The fence, with `folders` opened to read: they hold the files the user gave the agent. */
+export function withGiven(fence: Fence, folders: string[], real = here().real): Fence {
+  if (folders.length === 0) return fence
+  const given = folders.map((path) => ({ path: real(path), write: false, given: true }))
+  return { ...fence, open: [...fence.open, ...given] }
+}
+
 /**
  * The road to each CLI the app can reach. Where the system has a sandbox,
  * the CLI starts inside the fence of the project: `closedOf` gives the paths
- * the user closed, as they are when it starts. A new conversation inside the
- * fence starts with the note of the fence; one that goes on has it already.
+ * the user closed, as they are when it starts, and `givenOf` the folders of
+ * the files the user gave the agent, which it reads. A new conversation
+ * inside the fence starts with the note of the fence; one that goes on has
+ * it already.
  */
-export function roadOpener(closedOf: () => Promise<ClosedPath[]> = async () => []): Opener {
+export function roadOpener(
+  closedOf: () => Promise<ClosedPath[]> = async () => [],
+  givenOf: (agent: SessionAgent) => string[] = () => []
+): Opener {
   return async (agent, cwd, listen, resume) => {
-    const { road, fence, tools } = await openOne(agent, cwd, listen, closedOf, resume)
+    const { road, fence, tools } = await openOne(agent, cwd, listen, closedOf, givenOf, resume)
     if (fence === undefined) return road
     return told(road, resume === undefined ? fenceNote(fence) : undefined, tools?.close)
   }
@@ -86,6 +98,7 @@ async function openOne(
   cwd: string,
   listen: Listener,
   closedOf: () => Promise<ClosedPath[]>,
+  givenOf: (agent: SessionAgent) => string[],
   resume?: string
 ): Promise<{ road: AgentRoad; fence?: Fence; tools?: ToolsEndpoint }> {
   const located = (await locateAgents()).get(agent.brand)
@@ -94,17 +107,19 @@ async function openOne(
     throw new Error(`${agent.title}: the “${binary}” command is not installed.`)
   }
   const needs = NEEDS[agent.brand]
+  const given = givenOf(agent)
   const fence =
     needs === undefined || sandboxTool() === undefined
       ? undefined
-      : buildFence(cwd, await closedOf(), needs, [located.file], located.env)
+      : withGiven(buildFence(cwd, await closedOf(), needs, [located.file], located.env), given)
   // Inside the fence, the agent can ask the app for its rules.
   const tools = fence === undefined ? undefined : await fenceTools(fence)
   const ways = {
     listen,
     ...(resume === undefined ? {} : { resume }),
     ...(fence === undefined ? {} : { fence }),
-    ...(tools === undefined ? {} : { tools: { name: tools.name, url: tools.url } })
+    ...(tools === undefined ? {} : { tools: { name: tools.name, url: tools.url } }),
+    ...(given.length === 0 ? {} : { given })
   }
   const open = (): AgentRoad | Promise<AgentRoad> => {
     switch (agent.brand) {
@@ -181,9 +196,12 @@ export class LiveSession {
     }
   }
 
-  /** Starts the session: every agent gets the goal, as the user wrote it. */
-  start(): void {
-    for (const agent of this.session.agents) this.say(agent.name, this.session.goal)
+  /**
+   * Starts the session: every agent gets the goal, as the user wrote it, or
+   * what `messageOf` makes of it: the goal with what came with it.
+   */
+  start(messageOf: (agent: SessionAgent) => string = () => this.session.goal): void {
+    for (const agent of this.session.agents) this.say(agent.name, messageOf(agent))
   }
 
   /** What the window shows, as it is now. */

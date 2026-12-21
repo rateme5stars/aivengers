@@ -57,6 +57,9 @@ export function pathRule(
   const open = fence.open
     .filter((one) => (one.prefix ? path.startsWith(one.path) : within(one.path, path)))
     .sort((a, b) => b.path.length - a.path.length)[0]
+  if (open?.given) {
+    return { read: true, write: false, why: 'Files the user gave you: they are read, not changed.' }
+  }
   if (open !== undefined) {
     return open.write
       ? { read: true, write: true, why: 'Opened for your CLI: its own files.' }
@@ -107,6 +110,12 @@ export function fenceRules(fence: Fence): string {
       : `- The project, ${fence.project}: you can read and change it.`,
     '- Files that hold secrets by their name cannot be read, anywhere in the project: .env and .env.*, keys such as *.pem, *.key and id_rsa, .npmrc, .netrc, .git-credentials. Their examples, such as .env.example, stay open.',
     ...(closed.length > 0 ? [`- The user closed these paths: ${closed.join(', ')}.`] : []),
+    ...fence.open
+      .filter((one) => one.given)
+      .map(
+        (one) =>
+          `- The files the user gave you, in ${one.path}: you can read them, not change them.`
+      ),
     '- Outside the project you can write only your own files and temporary folders. The personal folders of the machine are closed, except what your CLI needs; the rest of the system is read, not written.',
     '',
     'Give this tool a path to learn what you can do with it, and why.'

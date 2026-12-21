@@ -1,4 +1,5 @@
 import { app, shell, BrowserWindow } from 'electron'
+import { homedir } from 'os'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -6,9 +7,13 @@ import { createApi, registerApi } from './api'
 import { RecentProjects } from './projects'
 import { SessionStore } from './session/store'
 
-// A test of the whole app names a data folder of its own, so that it never
-// touches the data of the user.
-if (process.env['AIVENGERS_DATA']) app.setPath('userData', process.env['AIVENGERS_DATA'])
+// The app keeps its data in ~/.aivengers, as the agent CLIs keep theirs in
+// ~/.claude or ~/.codex. What Electron keeps for itself, its caches, stays in
+// the folder Electron gives the app. A test of the whole app names a folder of
+// its own for both, so that it never touches the data of the user.
+const testData = process.env['AIVENGERS_DATA']
+if (testData) app.setPath('userData', testData)
+const dataDir = testData || join(homedir(), '.aivengers')
 
 function createWindow(): void {
   // Create the browser window.
@@ -62,8 +67,8 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
-  const recent = new RecentProjects(join(app.getPath('userData'), 'projects.json'))
-  const sessions = new SessionStore(join(app.getPath('userData'), 'sessions'))
+  const recent = new RecentProjects(join(dataDir, 'projects.json'))
+  const sessions = new SessionStore(dataDir)
   registerApi(createApi(recent, sessions))
 
   createWindow()

@@ -116,7 +116,8 @@ export class RecentProjects {
   }
 
   private async write(entries: Entry[]): Promise<void> {
-    await mkdir(dirname(this.file), { recursive: true })
+    // Only the user can open the app's data.
+    await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
     await writeFile(this.file, JSON.stringify(entries, null, 2))
   }
 }

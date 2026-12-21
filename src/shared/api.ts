@@ -111,6 +111,13 @@ export interface AgentSetting {
   model: string
   effort: string
   mode: string
+  /** What only this agent is told with the goal. */
+  context?: string
+  /**
+   * The files only this agent gets with the goal: where they are on this
+   * computer in a start request, their names in the session's own copy after.
+   */
+  files?: string[]
 }
 
 /** What can change of an agent while the session runs. */
@@ -121,6 +128,8 @@ export interface StartRequest {
   project: Project
   /** What the user wants, as typed. */
   goal: string
+  /** The files every agent gets with the goal, where they are on this computer. */
+  files?: string[]
   /** The agents, with what the user chose for each. */
   agents: AgentSetting[]
 }
@@ -133,6 +142,8 @@ export interface Session {
   id: string
   project: Project
   goal: string
+  /** The files every agent got with the goal: their names in the session's own copy. */
+  files?: string[]
   /** The name the user gave it; without one, the first line of its goal names it. */
   title?: string
   /** Each with the product name of its CLI. */
@@ -224,6 +235,12 @@ export interface ApiEvents {
   onSnapshot(listener: (snapshot: SessionSnapshot) => void): () => void
 }
 
+/** What the bridge answers itself, without asking the main process. */
+export interface ApiLocal {
+  /** Where a file dropped on the page is on this computer; empty when it is no file of it. */
+  pathOf(file: File): string
+}
+
 export interface Api {
   /** Asks the user for a folder and opens it. Null when the user cancels. */
   openProject(): Promise<Project | null>
@@ -250,6 +267,8 @@ export interface Api {
   agents(): Promise<AgentRef[]>
   /** What the CLI of an agent offers: its models, its modes and the usage of the plan. */
   catalog(name: string): Promise<AgentCatalog>
+  /** Asks the user for files; none when the user cancels. */
+  pickFiles(): Promise<string[]>
   /** Checks again what a session needs, then starts it. */
   startSession(request: StartRequest): Promise<StartResult>
   /**
@@ -295,6 +314,7 @@ const METHODS: Record<keyof Api, true> = {
   fenceState: true,
   agents: true,
   catalog: true,
+  pickFiles: true,
   startSession: true,
   say: true,
   stopAgent: true,

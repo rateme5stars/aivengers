@@ -66,6 +66,14 @@ describe('the fence, in words for the agent', () => {
     expect(rules).not.toContain('config/.env.local')
     expect(fenceRules({ ...fence, closed: [] })).not.toContain('The user closed')
     expect(fenceRules({ ...fence, readonly: false })).toContain('you can read and change it')
+    expect(rules).not.toContain('The files the user gave you')
+  })
+
+  it('names where the files the user gave the agent are', () => {
+    const given = { path: '/Users/ann/.aivengers/p/s/uploads/shared', write: false, given: true }
+    expect(fenceRules({ ...fence, open: [...fence.open, given] })).toContain(
+      '- The files the user gave you, in /Users/ann/.aivengers/p/s/uploads/shared: you can read them, not change them.'
+    )
   })
 
   it('names the tool in the note of the first message', () => {

@@ -252,7 +252,12 @@ describe.runIf(process.platform === 'darwin')('the fence on macOS', () => {
   // Stands for a folder of the system that the user can write, such as the one of Homebrew.
   const system = join(base, 'system')
   const scratch = join(base, 'scratch')
+  // The folder of a session in the app's data, and the files the user gave every agent.
+  const kept = join(home, '.aivengers', '-shop', 'session-1')
+  const shared = join(kept, 'uploads', 'shared')
   const dirs = [
+    shared,
+    join(kept, 'uploads', 'critic'),
     join(shop, 'app', 'keys'),
     join(shop, 'config'),
     join(home, '.cli', 'bin'),
@@ -271,7 +276,10 @@ describe.runIf(process.platform === 'darwin')('the fence on macOS', () => {
     [join(home, 'notes.txt')]: 'personal',
     [join(home, 'tools', 'tool.txt')]: 'tool',
     [join(home, '.cli.json')]: '{}',
-    [join(home, '.cli', 'bin', 'cli')]: 'program'
+    [join(home, '.cli', 'bin', 'cli')]: 'program',
+    [join(shared, 'mockup.png')]: 'png',
+    [join(kept, 'uploads', 'critic', 'private.md')]: 'private',
+    [join(kept, 'session.json')]: '{}'
   }
   for (const [file, words] of Object.entries(files)) writeFileSync(file, words)
   for (const name of ['git-credential-osxkeychain', 'helper']) {
@@ -288,7 +296,8 @@ describe.runIf(process.platform === 'darwin')('the fence on macOS', () => {
       { path: join(home, '.cli'), write: true },
       { path: join(home, '.cli', 'bin'), write: false },
       { path: join(home, '.cli.json'), write: true, prefix: true },
-      { path: join(home, 'tools'), write: false }
+      { path: join(home, 'tools'), write: false },
+      { path: shared, write: false, given: true }
     ],
     roots: [people],
     temp: [scratch],
@@ -365,6 +374,15 @@ describe.runIf(process.platform === 'darwin')('the fence on macOS', () => {
     // A folder of the system that the user can write.
     expect(runs(`touch ${join(system, 'tool')}`)).toBe(false)
     expect(runs('echo x > /dev/null')).toBe(true)
+  })
+
+  it('opens to read the files the user gave the agent, and nothing else of the data of the app', () => {
+    expect(runs(`cat ${join(shared, 'mockup.png')}`)).toBe(true)
+    expect(runs(`ls ${shared}`)).toBe(true)
+    expect(runs(`echo x >> ${join(shared, 'mockup.png')}`)).toBe(false)
+    expect(runs(`touch ${join(shared, 'new.png')}`)).toBe(false)
+    expect(runs(`cat ${join(kept, 'session.json')}`)).toBe(false)
+    expect(runs(`cat ${join(kept, 'uploads', 'critic', 'private.md')}`)).toBe(false)
   })
 
   it("keeps git's keychain helper from running", () => {

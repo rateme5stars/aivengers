@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentSetting } from '../../shared/api'
-import { callsAppTool } from './acp'
+import { callsAppTool, readsGiven } from './acp'
 import { fakeRpc } from './fake-rpc'
 import type { Fence } from '../fence/rules'
 import { grokArgs, openGrok } from './grok'
@@ -112,6 +112,23 @@ describe('openGrok', () => {
     expect(callsAppTool(call('aivengers__rules'), 'aivengers')).toBe(true)
     expect(callsAppTool(call('other__rules'), 'aivengers')).toBe(false)
     expect(callsAppTool({ kind: 'execute', rawInput: { command: 'ls' } }, 'aivengers')).toBe(false)
+  })
+
+  it('tells a read of the files the user gave the agent from any other call', () => {
+    const folders = ['/d/s/uploads/shared']
+    const read = (...paths: string[]): unknown => ({
+      kind: 'read',
+      locations: paths.map((path) => ({ path }))
+    })
+    expect(
+      readsGiven(read('/d/s/uploads/shared/a.png', '/d/s/uploads/shared/b.pdf'), folders)
+    ).toBe(true)
+    expect(readsGiven(read('/d/s/uploads/shared/a.png', '/d/s/session.json'), folders)).toBe(false)
+    expect(readsGiven(read('uploads/shared/a.png'), folders)).toBe(false)
+    expect(readsGiven(read(), folders)).toBe(false)
+    expect(
+      readsGiven({ kind: 'edit', locations: [{ path: '/d/s/uploads/shared/a.png' }] }, folders)
+    ).toBe(false)
   })
 
   it('goes on with the conversation it is told', async () => {

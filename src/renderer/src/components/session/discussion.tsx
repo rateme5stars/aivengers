@@ -1,8 +1,12 @@
+import { FileChip } from '@/components/file-drop'
+
 /** One message of the discussion. For now only the user speaks: the agents come later. */
 export interface Message {
   /** Its number in the session, from 1. */
   seq: number
   body: string
+  /** The files that came with it, by name. */
+  files?: string[]
   /** When it was said, as an ISO time. */
   time: string
 }
@@ -29,6 +33,13 @@ export function Discussion({ messages }: { messages: Message[] }): React.JSX.Ele
                 <time dateTime={message.time}>{clock(message.time)}</time>
               </div>
               <p className="break-words whitespace-pre-wrap">{message.body}</p>
+              {message.files !== undefined && message.files.length > 0 && (
+                <ul className="mt-3 flex flex-wrap gap-2" aria-label="Files with the message">
+                  {message.files.map((file) => (
+                    <FileChip key={file} file={file} />
+                  ))}
+                </ul>
+              )}
             </li>
           ))}
         </ol>

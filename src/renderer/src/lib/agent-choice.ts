@@ -50,6 +50,10 @@ export interface FormAgent {
   /** What its CLI offers, as the form read it. */
   catalog: AgentCatalog
   choice: AgentChoice
+  /** What only this agent is told with the goal. */
+  context: string
+  /** The files only this agent gets, where they are on this computer. */
+  files: string[]
 }
 
 /** The key of a name: names that differ only in case or spaces are the same name. */
