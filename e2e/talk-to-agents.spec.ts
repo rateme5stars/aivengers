@@ -39,7 +39,7 @@ test('the agents answer, ask permission, stop when told, and go on after a resta
   try {
     let page = await app.firstWindow()
     await page.getByRole('button', { name: 'Choose folder…' }).click()
-    await page.getByRole('button', { name: 'New session' }).click()
+    await page.getByRole('button', { name: 'Greenfield' }).click()
     await page.getByRole('textbox', { name: 'What you want' }).fill('A shop that sells tea.')
     const add = page.getByRole('button', { name: 'Add Agent for Antigravity' })
     await add.click()

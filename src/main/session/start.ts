@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
 import { stat } from 'fs/promises'
+import { folderContents } from '../folders'
 import { MIN_AGENTS, type Session, type StartRequest, type StartResult } from '../../shared/api'
 import { AGENTS, locateAgents, type Located } from '../agents/agents'
 import { uploadProblems } from './uploads'
@@ -12,6 +13,8 @@ export interface StartPlace {
   locate?: () => Promise<Map<string, Located | undefined>>
   /** Whether a folder is there. */
   isFolder?: (path: string) => Promise<boolean>
+  /** What a folder holds, by name. */
+  contents?: (path: string) => Promise<string[]>
   now?: () => Date
   /** A new id for the session. */
   newId?: () => string
@@ -34,6 +37,7 @@ export async function startSession(
     isOpened,
     locate = () => locateAgents(),
     isFolder = folderThere,
+    contents = folderContents,
     now = () => new Date(),
     newId = randomUUID
   }: StartPlace
@@ -46,6 +50,10 @@ export async function startSession(
   const { path } = request.project
   if (!(await isOpened(path))) problems.push(`The project is not in the list of the app: ${path}`)
   else if (!(await isFolder(path))) problems.push(`The folder of the project is not there: ${path}`)
+  // A greenfield session starts from an empty folder: the form asked, and the folder may have changed since.
+  else if (request.mode === 'greenfield' && (await contents(path)).length > 0) {
+    problems.push(`The folder of the project is not empty: ${path}`)
+  }
 
   // The names tell the agents apart in the discussion.
   const names = request.agents.map((setting) => setting.name.trim())
@@ -89,6 +97,13 @@ export async function startSession(
     title: AGENTS.find((one) => one.name === setting.brand)!.title
   }))
   return {
-    session: { id: newId(), project: request.project, goal, agents, startedAt: now().toISOString() }
+    session: {
+      id: newId(),
+      project: request.project,
+      mode: request.mode,
+      goal,
+      agents,
+      startedAt: now().toISOString()
+    }
   }
 }

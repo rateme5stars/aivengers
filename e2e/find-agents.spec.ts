@@ -33,7 +33,7 @@ test('finds the CLIs of an app started from the Dock', async () => {
   try {
     const page = await app.firstWindow()
     await page.getByRole('button', { name: 'Choose folder…' }).click()
-    await page.getByRole('button', { name: 'New session' }).click()
+    await page.getByRole('button', { name: 'Greenfield' }).click()
 
     // Found and read: each can take agents.
     await expect(page.getByRole('button', { name: 'Add Agent for Antigravity' })).toBeVisible()

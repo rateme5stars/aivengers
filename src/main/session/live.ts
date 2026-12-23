@@ -206,7 +206,7 @@ export class LiveSession {
 
   /** What the window shows, as it is now. */
   snapshot(): SessionSnapshot {
-    return { version: this.version, agents: structuredClone(this.views) }
+    return { session: this.session.id, version: this.version, agents: structuredClone(this.views) }
   }
 
   /** Tells the window of a change. */

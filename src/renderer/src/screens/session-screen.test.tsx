@@ -71,7 +71,13 @@ function planner(
   activity: Activity[],
   more?: Partial<AgentView>
 ): void {
-  act(() => push({ version: version++, agents: { Planner: view(status, activity, more) } }))
+  act(() =>
+    push({
+      session: session.id,
+      version: version++,
+      agents: { Planner: view(status, activity, more) }
+    })
+  )
 }
 
 function show(onClose = vi.fn(), shown: Session = session): void {
@@ -126,7 +132,7 @@ describe('SessionScreen', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Close session' }))
 
     // The agents stop before the window leaves.
-    expect(api.closeSession).toHaveBeenCalledOnce()
+    expect(api.closeSession).toHaveBeenCalledExactlyOnceWith(session.id)
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
   })
 
@@ -150,7 +156,7 @@ describe('SessionScreen', () => {
 
     await user.type(screen.getByLabelText('Private message to Planner'), 'Read the README{Enter}')
 
-    expect(api.say).toHaveBeenCalledWith('Planner', 'Read the README')
+    expect(api.say).toHaveBeenCalledWith(session.id, 'Planner', 'Read the README')
   })
 
   it('shows the steps while the agent works, and its answer at the end', async () => {
@@ -173,7 +179,7 @@ describe('SessionScreen', () => {
     // No second message while it works; the turn can be stopped.
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Stop this turn' }))
-    expect(api.stopAgent).toHaveBeenCalledWith('Planner')
+    expect(api.stopAgent).toHaveBeenCalledWith(session.id, 'Planner')
 
     planner('waiting', [
       ...sent,
@@ -207,7 +213,7 @@ describe('SessionScreen', () => {
     expect(within(dialog).getByLabelText('The command')).toHaveTextContent('npm test npm run lint')
     expect(dialog).toHaveTextContent('1 more request waits.')
     await user.click(within(dialog).getByRole('button', { name: 'Allow' }))
-    expect(api.answerPermission).toHaveBeenCalledWith('Planner', '1', true)
+    expect(api.answerPermission).toHaveBeenCalledWith(session.id, 'Planner', '1', true)
 
     // The main process takes the answered one away: the next one shows.
     planner('working', [{ kind: 'sent', text: 'Test it' }], {
@@ -224,14 +230,37 @@ describe('SessionScreen', () => {
     expect(next).toHaveTextContent('Write: /work/my-site/plan.md')
     expect(next).not.toHaveTextContent('more request')
     await user.click(within(next).getByRole('button', { name: 'Deny' }))
-    expect(api.answerPermission).toHaveBeenLastCalledWith('Planner', '2', false)
+    expect(api.answerPermission).toHaveBeenLastCalledWith(session.id, 'Planner', '2', false)
 
     planner('working', [{ kind: 'sent', text: 'Test it' }])
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
+  it('holds what an agent asks permission for while its tab is behind', () => {
+    const page = (shown: boolean): React.JSX.Element => (
+      <TooltipProvider>
+        <SessionScreen
+          session={session}
+          catalogs={{ claude: CATALOG }}
+          onClose={vi.fn()}
+          shown={shown}
+        />
+      </TooltipProvider>
+    )
+    const { rerender } = render(page(false))
+    planner('working', [{ kind: 'sent', text: 'Test it' }], {
+      permissions: [{ id: '1', tool: 'Bash', detail: 'npm test', command: 'npm test' }]
+    })
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+
+    // The user comes to the tab: the request waits for the answer there.
+    rerender(page(true))
+    expect(screen.getByRole('alertdialog', { name: 'Planner asks permission' })).toBeVisible()
+  })
+
   it('shows what happened before it listened: the goal the agents got at the start', async () => {
     api.snapshot.mockResolvedValueOnce({
+      session: session.id,
       version: 3,
       agents: { Planner: view('working', [{ kind: 'sent', text: session.goal }]) }
     })
@@ -243,6 +272,26 @@ describe('SessionScreen', () => {
     expect(screen.getByRole('button', { name: 'Planner' }).closest('li')).toHaveTextContent(
       'working'
     )
+    expect(api.snapshot).toHaveBeenCalledWith(session.id)
+  })
+
+  it('leaves out the snapshots of another session that runs at the same time', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+
+    act(() =>
+      push({
+        session: 'another',
+        version: version++,
+        agents: { Planner: view('working', [{ kind: 'sent', text: 'Not here' }]) }
+      })
+    )
+
+    expect(screen.queryByText('Not here')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Planner' }).closest('li')).toHaveTextContent(
+      'waiting'
+    )
   })
 
   it('keeps the newer snapshot when an older one comes late', async () => {
@@ -253,7 +302,9 @@ describe('SessionScreen', () => {
     await user.click(screen.getByRole('button', { name: 'Planner' }))
 
     planner('waiting', [{ kind: 'sent', text: 'Hi' }, { kind: 'turn_end' }])
-    await act(async () => answer({ version: 0, agents: { Planner: view('working', []) } }))
+    await act(async () =>
+      answer({ session: session.id, version: 0, agents: { Planner: view('working', []) } })
+    )
 
     expect(screen.getByRole('button', { name: 'Planner' }).closest('li')).toHaveTextContent(
       'waiting'
@@ -275,7 +326,7 @@ describe('SessionScreen', () => {
     await user.click(screen.getByRole('combobox', { name: 'Mode' }))
     await user.click(screen.getByRole('option', { name: 'plan' }))
 
-    expect(api.configureAgent).toHaveBeenCalledWith('Planner', {
+    expect(api.configureAgent).toHaveBeenCalledWith(session.id, 'Planner', {
       model: 'opus',
       effort: '',
       mode: 'plan'

@@ -25,19 +25,27 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { StartProblems } from '@/components/start-problems'
+import { errorText } from '@/lib/errors'
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
 
 /** The first screen: open a folder as a project, or one of the recent projects. */
 export function ProjectsScreen({
-  onOpen
+  onOpen,
+  onRemoved
 }: {
   onOpen: (project: Project) => void
+  /** A project left the list, by its path: it is open nowhere any more. */
+  onRemoved?: (path: string) => void
 }): React.JSX.Element {
   const [recent, setRecent] = useState<Project[]>([])
   /** The project being renamed, and the name as typed. */
   const [renaming, setRenaming] = useState<Project | null>(null)
   const [draft, setDraft] = useState('')
   const renameId = useId()
+  /** The path of the project being removed: its sessions go first, which takes a while. */
+  const [removing, setRemoving] = useState<string | null>(null)
+  const [problems, setProblems] = useState<string[] | null>(null)
 
   useEffect(() => {
     window.api.recentProjects().then(setRecent)
@@ -64,7 +72,17 @@ export function ProjectsScreen({
   }
 
   async function remove(path: string): Promise<void> {
-    setRecent(await window.api.removeProject(path))
+    setRemoving(path)
+    try {
+      setRecent(await window.api.removeProject(path))
+      onRemoved?.(path)
+    } catch (error) {
+      setProblems([errorText(error)])
+      // Some of its sessions may be gone all the same.
+      setRecent(await window.api.recentProjects())
+    } finally {
+      setRemoving(null)
+    }
   }
 
   return (
@@ -115,7 +133,11 @@ export function ProjectsScreen({
                       className="max-w-64 truncate text-muted-foreground"
                       title={project.path}
                     >
-                      {project.path}
+                      {removing === project.path ? (
+                        <span role="status">Deleting its sessions…</span>
+                      ) : (
+                        project.path
+                      )}
                     </TableCell>
                     {/* Clicks on the buttons and in their dialogs do not open the project. */}
                     <TableCell onClick={(event) => event.stopPropagation()}>
@@ -124,6 +146,7 @@ export function ProjectsScreen({
                           variant="ghost"
                           size="icon-sm"
                           aria-label={`Rename ${project.name}`}
+                          disabled={removing !== null}
                           onClick={() => {
                             setDraft(project.name)
                             setRenaming(project)
@@ -138,6 +161,7 @@ export function ProjectsScreen({
                               variant="ghost"
                               size="icon-sm"
                               aria-label={`Remove ${project.name}`}
+                              disabled={removing !== null}
                             >
                               <Trash2 />
                             </Button>
@@ -146,7 +170,9 @@ export function ProjectsScreen({
                             <AlertDialogHeader>
                               <AlertDialogTitle>Remove {project.name}?</AlertDialogTitle>
                               <AlertDialogDescription>
-                                The project leaves this list. The folder{' '}
+                                The project leaves this list. Its sessions are deleted, and so is
+                                the conversation each agent has in its own CLI: it can no longer be
+                                resumed in a terminal. This cannot be undone. The folder{' '}
                                 <span className="wrap-anywhere">{project.path}</span> and every file
                                 in it stay.
                               </AlertDialogDescription>
@@ -206,6 +232,11 @@ export function ProjectsScreen({
           </form>
         </DialogContent>
       </Dialog>
+      <StartProblems
+        problems={problems}
+        title="The project could not be removed"
+        onClose={() => setProblems(null)}
+      />
     </main>
   )
 }

@@ -10,6 +10,8 @@ beforeEach(() => {
   // The tree of the project's files reads an empty folder; the form finds one agent.
   window.api = {
     listFolder: vi.fn().mockResolvedValue([]),
+    projectContents: vi.fn().mockResolvedValue([]),
+    emptyProject: vi.fn().mockResolvedValue(undefined),
     closedPaths: vi.fn().mockResolvedValue([]),
     setClosedPaths: vi.fn(async (_dir: string, closed: unknown) => closed),
     fenceState: vi.fn().mockResolvedValue({ enforced: true, platform: 'darwin' }),
@@ -43,7 +45,7 @@ describe('ProjectScreen', () => {
 
     expect(screen.getByRole('heading', { name: 'my-site' })).toBeInTheDocument()
     expect(screen.getByText('/work/my-site')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'New session' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Greenfield' })).toBeInTheDocument()
     expect(screen.getByText('What the agents cannot read')).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'What you want' })).not.toBeInTheDocument()
   })
@@ -52,11 +54,11 @@ describe('ProjectScreen', () => {
     const user = userEvent.setup()
     render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
 
-    await user.click(screen.getByRole('button', { name: 'New session' }))
+    await user.click(screen.getByRole('button', { name: 'Greenfield' }))
 
-    expect(screen.getByText('Idea')).toBeInTheDocument()
+    expect(await screen.findByText('Idea')).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'What you want' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'New session' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Greenfield' })).not.toBeInTheDocument()
     expect(screen.queryByText('What the agents cannot read')).not.toBeInTheDocument()
     expect(await screen.findByText('Claude Code')).toBeInTheDocument()
   })
@@ -64,14 +66,83 @@ describe('ProjectScreen', () => {
   it('goes back to the project from the form, and keeps what was typed', async () => {
     const user = userEvent.setup()
     render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
-    await user.click(screen.getByRole('button', { name: 'New session' }))
-    await user.type(screen.getByRole('textbox', { name: 'What you want' }), 'A shop')
+    await user.click(screen.getByRole('button', { name: 'Greenfield' }))
+    await user.type(await screen.findByRole('textbox', { name: 'What you want' }), 'A shop')
 
     await user.click(screen.getByRole('button', { name: 'Back to the project' }))
-    expect(screen.getByRole('button', { name: 'New session' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Greenfield' })).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'New session' }))
-    expect(screen.getByRole('textbox', { name: 'What you want' })).toHaveValue('A shop')
+    await user.click(screen.getByRole('button', { name: 'Greenfield' }))
+    expect(await screen.findByRole('textbox', { name: 'What you want' })).toHaveValue('A shop')
+  })
+
+  describe('greenfield in a folder that holds something', () => {
+    const HELD = ['.git', 'README.md', 'a', 'b', 'c', 'd', 'e']
+
+    beforeEach(() => {
+      window.api.projectContents = vi.fn().mockResolvedValue(HELD)
+    })
+
+    it('asks before the folder is emptied, and says what it holds', async () => {
+      const user = userEvent.setup()
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
+
+      await user.click(screen.getByRole('button', { name: 'Greenfield' }))
+
+      const question = await screen.findByRole('alertdialog', { name: 'Empty my-site?' })
+      expect(question).toHaveTextContent('holds 7 items: .git, README.md, a, b, c and 2 more.')
+      expect(question).toHaveTextContent('goes to the Trash')
+      expect(window.api.emptyProject).not.toHaveBeenCalled()
+      expect(screen.queryByRole('textbox', { name: 'What you want' })).not.toBeInTheDocument()
+    })
+
+    it('keeps the folder and stays on the project when the user says no', async () => {
+      const user = userEvent.setup()
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
+      await user.click(screen.getByRole('button', { name: 'Greenfield' }))
+
+      await user.click(await screen.findByRole('button', { name: 'Keep it' }))
+
+      expect(window.api.emptyProject).not.toHaveBeenCalled()
+      expect(screen.queryByRole('textbox', { name: 'What you want' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Greenfield' })).toBeInTheDocument()
+    })
+
+    it('empties the folder once the user agrees, then opens the form', async () => {
+      const user = userEvent.setup()
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
+      await user.click(screen.getByRole('button', { name: 'Greenfield' }))
+
+      await user.click(await screen.findByRole('button', { name: 'Move all to Trash' }))
+
+      expect(window.api.emptyProject).toHaveBeenCalledExactlyOnceWith('/work/my-site')
+      expect(await screen.findByRole('textbox', { name: 'What you want' })).toBeInTheDocument()
+    })
+
+    it('says why a folder could not be emptied, and does not open the form', async () => {
+      window.api.emptyProject = vi
+        .fn()
+        .mockRejectedValue(new Error('The app does not empty this folder.'))
+      const user = userEvent.setup()
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
+      await user.click(screen.getByRole('button', { name: 'Greenfield' }))
+
+      await user.click(await screen.findByRole('button', { name: 'Move all to Trash' }))
+
+      const problem = await screen.findByRole('alertdialog', {
+        name: 'The folder could not be emptied'
+      })
+      expect(problem).toHaveTextContent('The app does not empty this folder.')
+      expect(screen.queryByRole('textbox', { name: 'What you want' })).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows brownfield as coming, without a way to choose it', () => {
+    render(<ProjectScreen project={project} onBack={vi.fn()} onStart={vi.fn()} />)
+
+    expect(screen.getByText('Brownfield')).toBeInTheDocument()
+    expect(screen.getByText('Coming soon')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Brownfield/ })).not.toBeInTheDocument()
   })
 
   it('goes back to the projects from the project', async () => {
@@ -229,7 +300,7 @@ describe('ProjectScreen', () => {
       const user = userEvent.setup()
       const onStart = vi.fn()
       render(<ProjectScreen project={project} onBack={vi.fn()} onStart={onStart} />)
-      await user.click(screen.getByRole('button', { name: 'New session' }))
+      await user.click(screen.getByRole('button', { name: 'Greenfield' }))
       const add = await screen.findByRole('button', { name: 'Add Agent for Claude Code' })
       await user.click(add)
       await user.click(add)
@@ -258,6 +329,7 @@ describe('ProjectScreen', () => {
 
       expect(window.api.startSession).toHaveBeenCalledWith({
         project,
+        mode: 'greenfield',
         goal: '  A shop  ',
         agents: [
           { brand: 'claude', name: 'Claude Code 1', model: 'opus', effort: '', mode: 'plan' },

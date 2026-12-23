@@ -78,6 +78,7 @@ function SessionFooter({ project }: { project: Project }): React.JSX.Element {
 /** Before the first news of the main process: every agent waits, with what was chosen for it. */
 function quiet(session: Session): SessionSnapshot {
   return {
+    session: session.id,
     version: 0,
     agents: Object.fromEntries(
       session.agents.map(({ name, model, effort, mode }) => [
@@ -88,9 +89,12 @@ function quiet(session: Session): SessionSnapshot {
   }
 }
 
-/** Of two snapshots, the newer: they may come out of order. */
+/**
+ * Of two snapshots, the newer: they may come out of order. A snapshot of
+ * another session that runs at the same time is not this one's.
+ */
 const newer = (now: SessionSnapshot, next: SessionSnapshot | null): SessionSnapshot =>
-  next !== null && next.version >= now.version ? next : now
+  next !== null && next.session === now.session && next.version >= now.version ? next : now
 
 /**
  * What the CLI of each agent offers, asked again after each turn that ends:
@@ -146,12 +150,18 @@ function useCatalogs(
 export function SessionScreen({
   session,
   catalogs: first,
-  onClose
+  onClose,
+  shown = true
 }: {
   session: Session
   /** What the CLI of each agent offers, by CLI, as the form read it. */
   catalogs: Record<string, AgentCatalog>
   onClose: () => void
+  /**
+   * Whether its tab is the one on screen. A session in a tab behind goes on;
+   * what its agents ask permission for waits until the user comes to it.
+   */
+  shown?: boolean
 }): React.JSX.Element {
   const [snapshot, setSnapshot] = useState(() => quiet(session))
   const catalogs = useCatalogs(first, session, snapshot)
@@ -162,9 +172,9 @@ export function SessionScreen({
   useEffect(() => {
     const stop = window.api.onSnapshot((next) => setSnapshot((now) => newer(now, next)))
     // What happened before the screen listened: the agents get the goal as the session starts.
-    void window.api.snapshot().then((next) => setSnapshot((now) => newer(now, next)))
+    void window.api.snapshot(session.id).then((next) => setSnapshot((now) => newer(now, next)))
     return stop
-  }, [])
+  }, [session.id])
 
   /** Runs a request; what goes wrong shows above the panel. */
   function run(request: Promise<unknown>): void {
@@ -174,10 +184,10 @@ export function SessionScreen({
 
   function close(): void {
     // The window leaves the session even when its agents could not be stopped cleanly.
-    void window.api.closeSession().finally(onClose)
+    void window.api.closeSession(session.id).finally(onClose)
   }
 
-  const shown = session.agents.find((agent) => agent.name === tab)
+  const side = session.agents.find((agent) => agent.name === tab)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -256,7 +266,7 @@ export function SessionScreen({
               <AlertDescription>{problem}</AlertDescription>
             </Alert>
           )}
-          {shown === undefined ? (
+          {side === undefined ? (
             <Discussion
               messages={[
                 {
@@ -269,23 +279,29 @@ export function SessionScreen({
             />
           ) : (
             <AgentChat
-              key={shown.name}
-              agent={shown}
-              view={snapshot.agents[shown.name] ?? quiet(session).agents[shown.name]}
-              catalog={catalogs[shown.brand]}
-              onSay={(text) => run(window.api.say(shown.name, text))}
-              onStop={() => run(window.api.stopAgent(shown.name))}
-              onConfigure={(change) => run(window.api.configureAgent(shown.name, change))}
+              key={side.name}
+              agent={side}
+              view={snapshot.agents[side.name] ?? quiet(session).agents[side.name]}
+              catalog={catalogs[side.brand]}
+              onSay={(text) => run(window.api.say(session.id, side.name, text))}
+              onStop={() => run(window.api.stopAgent(session.id, side.name))}
+              onConfigure={(change) =>
+                run(window.api.configureAgent(session.id, side.name, change))
+              }
             />
           )}
         </main>
       </SidebarProvider>
 
-      <PermissionDialog
-        agents={session.agents}
-        snapshot={snapshot}
-        onAnswer={(agent, id, allow) => run(window.api.answerPermission(agent, id, allow))}
-      />
+      {shown && (
+        <PermissionDialog
+          agents={session.agents}
+          snapshot={snapshot}
+          onAnswer={(agent, id, allow) =>
+            run(window.api.answerPermission(session.id, agent, id, allow))
+          }
+        />
+      )}
     </div>
   )
 }

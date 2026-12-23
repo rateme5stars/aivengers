@@ -123,9 +123,16 @@ export interface AgentSetting {
 /** What can change of an agent while the session runs. */
 export type AgentChange = Pick<AgentSetting, 'model' | 'effort' | 'mode'>
 
+/**
+ * How a session works. Greenfield: the project starts from an empty folder,
+ * and the agents write its plan from the idea of the user.
+ */
+export type SessionMode = 'greenfield'
+
 /** What the form sends when the user presses Start session. */
 export interface StartRequest {
   project: Project
+  mode: SessionMode
   /** What the user wants, as typed. */
   goal: string
   /** The files every agent gets with the goal, where they are on this computer. */
@@ -141,6 +148,8 @@ export interface StartRequest {
 export interface Session {
   id: string
   project: Project
+  /** How it works; a session kept before the app had modes has none. */
+  mode?: SessionMode
   goal: string
   /** The files every agent got with the goal: their names in the session's own copy. */
   files?: string[]
@@ -219,8 +228,10 @@ export interface AgentView {
   permissions?: PermissionRequest[]
 }
 
-/** What the window shows of the running session: each agent, by its name. */
+/** What the window shows of a running session: each agent, by its name. */
 export interface SessionSnapshot {
+  /** The id of the session it shows: several sessions run at once, one for each project. */
+  session: string
   /** Grows with each snapshot: of two snapshots, the one with the larger number is newer. */
   version: number
   agents: Record<string, AgentView>
@@ -231,7 +242,7 @@ export const SNAPSHOT_CHANNEL = 'session:snapshot'
 
 /** What the main process tells the window without being asked. */
 export interface ApiEvents {
-  /** Calls `listener` with each new snapshot of the session; returns how to stop. */
+  /** Calls `listener` with each new snapshot of every running session; returns how to stop. */
   onSnapshot(listener: (snapshot: SessionSnapshot) => void): () => void
 }
 
@@ -250,8 +261,23 @@ export interface Api {
   reopenProject(path: string): Promise<Project | null>
   /** Gives a project a name of its own; an empty name goes back to the folder's. */
   renameProject(path: string, name: string): Promise<Project | null>
-  /** Takes a project off the list; its folder is not touched. Returns the list left. */
+  /**
+   * Takes a project off the list, and deletes its kept sessions as
+   * `deleteSession` does, with the conversation each agent has in its own CLI.
+   * Its folder is not touched. Returns the list left.
+   */
   removeProject(path: string): Promise<Project[]>
+  /**
+   * What the folder of an open project holds, by name, hidden ones too:
+   * nothing when a greenfield session can start in it.
+   */
+  projectContents(project: string): Promise<string[]>
+  /**
+   * Empties the folder of an open project: all it holds goes to the Trash of
+   * the system, from where the user can take it back. Refused while a session
+   * of the project runs, and for a folder that holds more than one project.
+   */
+  emptyProject(project: string): Promise<void>
   /** The entries of a folder of an open project; the empty path is the project folder. */
   listFolder(project: string, path: string): Promise<FolderEntry[]>
   /** The paths of a project that the agents cannot reach. */
@@ -269,27 +295,33 @@ export interface Api {
   catalog(name: string): Promise<AgentCatalog>
   /** Asks the user for files; none when the user cancels. */
   pickFiles(): Promise<string[]>
-  /** Checks again what a session needs, then starts it. */
+  /**
+   * Checks again what a session needs, then starts it. A session of the same
+   * project that runs ends first: one project runs one session at a time.
+   */
   startSession(request: StartRequest): Promise<StartResult>
   /**
-   * Sends a message to one agent of the session, by its name: it answers in a
-   * turn of its own. Returns once the message is on its way; the snapshots
-   * show the turn.
+   * Sends a message to one agent of a running session, by the session's id and
+   * the agent's name: it answers in a turn of its own. Returns once the
+   * message is on its way; the snapshots show the turn.
    */
-  say(agent: string, text: string): Promise<void>
-  /** Stops the turn an agent is in. */
-  stopAgent(agent: string): Promise<void>
+  say(session: string, agent: string, text: string): Promise<void>
+  /** Stops the turn an agent of a running session is in. */
+  stopAgent(session: string, agent: string): Promise<void>
   /** Changes the model, effort or mode of an agent; its next turn runs with them. */
-  configureAgent(agent: string, change: AgentChange): Promise<void>
+  configureAgent(session: string, agent: string, change: AgentChange): Promise<void>
   /** Allows or refuses what an agent asks permission for, by the id of its request. */
-  answerPermission(agent: string, id: string, allow: boolean): Promise<void>
-  /** The running session as it is now; null when none runs. */
-  snapshot(): Promise<SessionSnapshot | null>
-  /** Ends the session: the CLI of every agent stops. The session is kept. */
-  closeSession(): Promise<void>
+  answerPermission(session: string, agent: string, id: string, allow: boolean): Promise<void>
+  /** A running session as it is now; null when it does not run. */
+  snapshot(session: string): Promise<SessionSnapshot | null>
+  /** Ends a running session: the CLI of every agent stops. The session is kept. */
+  closeSession(session: string): Promise<void>
   /** The kept sessions of a project, the most recent first. */
   listSessions(project: string): Promise<SessionInfo[]>
-  /** Opens a kept session again: each agent goes on with its conversation. */
+  /**
+   * Opens a kept session again: each agent goes on with its conversation. A
+   * session of the same project that runs ends first.
+   */
   openSession(id: string): Promise<Session>
   /** Names a kept session; an empty name goes back to the first line of its goal. */
   renameSession(id: string, title: string): Promise<SessionInfo>
@@ -308,6 +340,8 @@ const METHODS: Record<keyof Api, true> = {
   reopenProject: true,
   renameProject: true,
   removeProject: true,
+  projectContents: true,
+  emptyProject: true,
   listFolder: true,
   closedPaths: true,
   setClosedPaths: true,

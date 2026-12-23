@@ -1,5 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
-import { stat } from 'fs/promises'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { realpath, stat } from 'fs/promises'
+import { homedir } from 'os'
 import { join } from 'path'
 import {
   API_METHODS,
@@ -14,7 +15,7 @@ import {
 import { listAgents } from './agents/agents'
 import { readCatalog } from './agents/catalog/catalog'
 import { sandboxTool } from './fence/machine'
-import { listFolder } from './folders'
+import { emptyFolder, folderContents, listFolder, neverEmptied } from './folders'
 import { forget } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
 import { startSession } from './session/start'
@@ -33,10 +34,14 @@ const reason = (error: unknown): string => (error instanceof Error ? error.messa
 
 /** The answers of the main process to the requests of the interface. */
 export function createApi(recent: RecentProjects, store: SessionStore): Api {
-  /** The session that runs, if one does. */
-  let live: { session: Session; run: LiveSession } | undefined
-  const running = (): LiveSession => {
-    if (live === undefined) throw new Error('No session is running.')
+  /**
+   * The sessions that run, by id: several at once, but one at most for each
+   * project, so that two sessions never work on one folder.
+   */
+  const lives = new Map<string, { session: Session; run: LiveSession }>()
+  const running = (id: string): LiveSession => {
+    const live = lives.get(id)
+    if (live === undefined) throw new Error('This session is not running.')
     return live.run
   }
 
@@ -88,9 +93,14 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     return { ...session, ...(shared.length > 0 ? { files: shared } : {}), agents }
   }
 
-  /** Runs a session: each change goes to the window, and is kept. */
+  /**
+   * Runs a session: each change goes to the window, and is kept. The session
+   * of its project that runs, if one does, ends first.
+   */
   function begin(session: Session, kept?: Record<string, AgentView>): LiveSession {
-    end()
+    for (const [id, live] of [...lives]) {
+      if (id === session.id || live.session.project.path === session.project.path) end(id)
+    }
     const keep = (snapshot: SessionSnapshot): void =>
       store.save({ session, agents: snapshot.agents, updatedAt: new Date().toISOString() })
     const run = new LiveSession(
@@ -107,20 +117,45 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       ),
       kept
     )
-    live = { session, run }
+    lives.set(session.id, { session, run })
     keep(run.snapshot())
     return run
   }
 
-  /** Stops the session that runs; it stays kept, with all that happened in it. */
-  function end(): void {
+  /** Stops a session that runs; it stays kept, with all that happened in it. */
+  function end(id: string): void {
+    const live = lives.get(id)
     if (live === undefined) return
+    lives.delete(id)
     live.run.close()
-    store.flush(live.session.id)
-    live = undefined
+    store.flush(id)
   }
-  // The agents do not outlive the app, and nothing of the session is lost.
-  app.on('will-quit', end)
+  /**
+   * Deletes a kept session, stopped first if it runs. The conversation of each
+   * agent in its own CLI goes first: a session whose conversations could not
+   * all go stays, to be deleted again. Returns why each one could not go.
+   */
+  async function drop(id: string): Promise<string[]> {
+    end(id)
+    const saved = await store.read(id)
+    if (saved === undefined) return []
+    const problems: string[] = []
+    for (const agent of saved.session.agents) {
+      const conversation = saved.agents[agent.name]?.sessionId
+      if (conversation === undefined) continue
+      try {
+        await forget(agent.brand, conversation, saved.session.project.path)
+      } catch (error) {
+        problems.push(`${agent.name}: ${reason(error)}`)
+      }
+    }
+    if (problems.length === 0) await store.remove(id)
+    return problems
+  }
+  // The agents do not outlive the app, and nothing of a session is lost.
+  app.on('will-quit', () => {
+    for (const id of [...lives.keys()]) end(id)
+  })
 
   return {
     async openProject() {
@@ -139,7 +174,39 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     recentProjects: () => recent.list(),
     reopenProject: (path) => recent.reopen(path),
     renameProject: (path, name) => recent.rename(path, name),
-    removeProject: (path) => recent.remove(path),
+    async removeProject(path) {
+      // The sessions of the project go with it, and with them the conversations of their
+      // agents. A project with a session that could not go stays, to be removed again.
+      const problems: string[] = []
+      for (const kept of await store.list(path)) {
+        for (const problem of await drop(kept.id)) problems.push(`${kept.title}: ${problem}`)
+      }
+      if (problems.length > 0) {
+        throw new Error(`The project is kept: ${problems.join(' ')}`)
+      }
+      return recent.remove(path)
+    },
+    async projectContents(project) {
+      if (!(await recent.has(project))) throw new Error('This project is not in the list.')
+      return folderContents(project)
+    },
+    async emptyProject(project) {
+      // Only the folder of a project the user opened, and never one that holds more than a project.
+      if (!(await recent.has(project))) throw new Error('This project is not in the list.')
+      if ([...lives.values()].some((live) => live.session.project.path === project)) {
+        throw new Error('Close the session of the project before its folder is emptied.')
+      }
+      const folder = await realpath(project)
+      const kept = neverEmptied(folder, {
+        platform: process.platform,
+        home: await realpath(homedir()),
+        data: await realpath(store.dir)
+      })
+      if (kept !== undefined) throw new Error(kept)
+      // To the Trash: the user can take back what was there.
+      const problems = await emptyFolder(folder, (path) => shell.trashItem(path))
+      if (problems.length > 0) throw new Error(`Not all could go: ${problems.join(' ')}`)
+    },
     async listFolder(project, path) {
       // Only the folders of a project the user opened.
       if (!(await recent.has(project))) throw new Error('This project is not in the list.')
@@ -182,12 +249,13 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       begin(session).start((agent) => firstOf(session, agent))
       return { session }
     },
-    say: async (agent, text) => running().say(agent, text),
-    stopAgent: (agent) => running().stop(agent),
-    configureAgent: (agent, change) => running().configure(agent, change),
-    answerPermission: async (agent, id, allow) => running().answer(agent, id, allow),
-    snapshot: async () => live?.run.snapshot() ?? null,
-    closeSession: async () => end(),
+    say: async (session, agent, text) => running(session).say(agent, text),
+    stopAgent: (session, agent) => running(session).stop(agent),
+    configureAgent: (session, agent, change) => running(session).configure(agent, change),
+    answerPermission: async (session, agent, id, allow) =>
+      running(session).answer(agent, id, allow),
+    snapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
+    closeSession: async (session) => end(session),
     listSessions: (project) => store.list(project),
     async openSession(id) {
       const saved = await store.read(id)
@@ -203,29 +271,14 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     },
     async renameSession(id, title) {
       // The session that runs keeps the setup it started with.
-      if (live?.session.id === id) throw new Error('Close the session before renaming it.')
+      if (lives.has(id)) throw new Error('Close the session before renaming it.')
       return store.rename(id, title)
     },
     async deleteSession(id) {
-      if (live?.session.id === id) end()
-      const saved = await store.read(id)
-      if (saved === undefined) return
-      // The conversation of each agent in its own CLI goes first: a session
-      // whose conversations could not all go stays, to be deleted again.
-      const problems: string[] = []
-      for (const agent of saved.session.agents) {
-        const conversation = saved.agents[agent.name]?.sessionId
-        if (conversation === undefined) continue
-        try {
-          await forget(agent.brand, conversation, saved.session.project.path)
-        } catch (error) {
-          problems.push(`${agent.name}: ${reason(error)}`)
-        }
-      }
+      const problems = await drop(id)
       if (problems.length > 0) {
         throw new Error(`The session is kept: ${problems.join(' ')}`)
       }
-      await store.remove(id)
     }
   }
 }

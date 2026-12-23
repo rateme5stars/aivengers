@@ -23,7 +23,7 @@ test('the files given with the goal reach their agents, and go with the session'
   try {
     const page = await app.firstWindow()
     await page.getByRole('button', { name: 'Choose folder…' }).click()
-    await page.getByRole('button', { name: 'New session' }).click()
+    await page.getByRole('button', { name: 'Greenfield' }).click()
     await page.getByRole('textbox', { name: 'What you want' }).fill('A shop that sells tea.')
 
     // 1. The file, chosen in the dialog of the system, shows by its name.

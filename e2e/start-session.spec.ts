@@ -22,7 +22,7 @@ test('a session starts with the agents the user adds, and says why it cannot', a
   try {
     const page = await app.firstWindow()
     await page.getByRole('button', { name: 'Choose folder…' }).click()
-    await page.getByRole('button', { name: 'New session' }).click()
+    await page.getByRole('button', { name: 'Greenfield' }).click()
 
     // 1. Start session waits for the goal, then for two agents or more, and says so.
     const start = page.getByRole('button', { name: 'Start session' })

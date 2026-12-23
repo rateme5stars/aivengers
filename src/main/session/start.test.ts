@@ -5,6 +5,7 @@ import { startSession, type StartPlace } from './start'
 
 const REQUEST: StartRequest = {
   project: { name: 'my-site', path: '/work/my-site' },
+  mode: 'greenfield',
   goal: '  A shop  ',
   agents: [
     { brand: 'claude', name: ' Planner ', model: 'opus', effort: 'high', mode: '' },
@@ -20,6 +21,7 @@ function place(installed: string[], over: Partial<StartPlace> = {}): StartPlace 
   return {
     isOpened: async () => true,
     isFolder: async () => true,
+    contents: async () => [],
     locate: async () => new Map(installed.map((name) => [name, FOUND])),
     now: () => new Date('2026-12-19T12:00:00Z'),
     newId: () => 'session-1',
@@ -33,6 +35,7 @@ describe('startSession', () => {
       session: {
         id: 'session-1',
         project: REQUEST.project,
+        mode: 'greenfield',
         goal: 'A shop',
         agents: [
           { ...REQUEST.agents[0], name: 'Planner', title: 'Claude Code' },
@@ -148,6 +151,14 @@ describe('startSession', () => {
     })
     expect(await startSession({ ...REQUEST, agents: [] }, place([]))).toEqual({
       problems: ['Add 2 agents or more.']
+    })
+  })
+
+  it('starts a greenfield session only in an empty folder', async () => {
+    const full = place(['claude', 'agy'], { contents: async () => ['.git', 'index.html'] })
+
+    expect(await startSession(REQUEST, full)).toEqual({
+      problems: ['The folder of the project is not empty: /work/my-site']
     })
   })
 })

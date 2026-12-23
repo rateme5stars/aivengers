@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useState } from 'react'
-import { ArrowLeft, MessagesSquare, Play } from 'lucide-react'
+import { ArrowLeft, Play, Sprout, Wrench } from 'lucide-react'
 import {
   MIN_AGENTS,
   type AgentCatalog,
@@ -12,6 +12,17 @@ import { FileDrop } from '@/components/file-drop'
 import { ProjectFiles } from '@/components/project-files'
 import { SessionList } from '@/components/session-list'
 import { StartProblems } from '@/components/start-problems'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle
+} from '@/components/ui/alert-dialog'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
@@ -20,29 +31,58 @@ import { emptyFields, nameProblem, type FormAgent } from '@/lib/agent-choice'
 import { errorText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
-/** The first step of a setup: the card that opens the form of a new session. */
-function NewSession({ onChoose }: { onChoose: () => void }): React.JSX.Element {
+/** How many names of what a folder holds the question shows before it counts the rest. */
+const NAMED = 5
+
+/** The first step of a setup: how the new session works, one card for each way. */
+function ModeChoice({
+  busy,
+  onGreenfield
+}: {
+  busy: boolean
+  onGreenfield: () => void
+}): React.JSX.Element {
   return (
-    // The whole card is the button's target: the button stretches over it.
-    <Card className="relative border transition-colors hover:border-primary/60 has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <MessagesSquare className="size-5 text-muted-foreground" aria-hidden />
-          <button
-            type="button"
-            className="outline-none after:absolute after:inset-0 after:rounded-[inherit]"
-            aria-describedby="new-session"
-            onClick={onChoose}
-          >
-            New session
-          </button>
-        </CardTitle>
-        <CardDescription id="new-session">
-          You give an idea. The agents ask what only you can say, discuss it, and write the plan of
-          the project. The session ends when you approve the plan.
-        </CardDescription>
-      </CardHeader>
-    </Card>
+    <section aria-labelledby="new-session" className="flex flex-col gap-3">
+      <h3 id="new-session" className="text-base font-semibold">
+        New session
+      </h3>
+      <div className="grid gap-4 md:grid-cols-2">
+        {/* The whole card is the button's target: the button stretches over it. */}
+        <Card className="relative border transition-colors hover:border-primary/60 has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Sprout className="size-5 text-muted-foreground" aria-hidden />
+              <button
+                type="button"
+                className="outline-none after:absolute after:inset-0 after:rounded-[inherit]"
+                aria-describedby="mode-greenfield"
+                disabled={busy}
+                onClick={onGreenfield}
+              >
+                Greenfield
+              </button>
+            </CardTitle>
+            <CardDescription id="mode-greenfield">
+              A new project, from an empty folder. You give an idea. The agents ask what only you
+              can say, discuss it, and write the plan of the project.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+        <Card className="border opacity-60">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Wrench className="size-5 text-muted-foreground" aria-hidden />
+              Brownfield
+              <Badge variant="secondary">Coming soon</Badge>
+            </CardTitle>
+            <CardDescription>
+              A project that has code already: the agents evolve it, refactor it or migrate it.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    </section>
   )
 }
 
@@ -81,6 +121,10 @@ export function ProjectScreen({
   /** The kept sessions of the project; undefined until they are read. */
   const [sessions, setSessions] = useState<SessionInfo[]>()
   const [deleting, setDeleting] = useState<string>()
+  /** What the folder holds, while the user is asked whether it can be emptied for a greenfield session. */
+  const [found, setFound] = useState<string[] | null>(null)
+  /** How many times the folder was emptied: its files are read again each time. */
+  const [emptied, setEmptied] = useState(0)
 
   useEffect(() => {
     let live = true
@@ -149,6 +193,7 @@ export function ProjectScreen({
     window.api
       .startSession({
         project,
+        mode: 'greenfield',
         goal: shared,
         ...(files.length > 0 ? { files } : {}),
         agents: agents.map(({ brand, name, choice, context, files }) => ({
@@ -171,6 +216,30 @@ export function ProjectScreen({
       // Whatever goes wrong comes back in the same dialog.
       .catch((error: unknown) => fail('The session could not start', [errorText(error)]))
       .finally(() => setBusy(false))
+  }
+
+  /** Greenfield starts from an empty folder: one that holds something is emptied first, if the user agrees. */
+  function chooseGreenfield(): void {
+    setBusy(true)
+    window.api
+      .projectContents(project.path)
+      .then((names) => (names.length === 0 ? openForm() : setFound(names)))
+      .catch((error: unknown) => fail('The folder could not be read', [errorText(error)]))
+      .finally(() => setBusy(false))
+  }
+
+  function empty(): void {
+    setFound(null)
+    setBusy(true)
+    window.api
+      .emptyProject(project.path)
+      .then(openForm)
+      .catch((error: unknown) => fail('The folder could not be emptied', [errorText(error)]))
+      .finally(() => {
+        // The files on the left are read again: some may be gone all the same.
+        setEmptied((times) => times + 1)
+        setBusy(false)
+      })
   }
 
   function openForm(): void {
@@ -211,7 +280,11 @@ export function ProjectScreen({
       {/* On the screen of the project: its files on the left, its sessions and the start of a new one on the right. */}
       {!setting && (
         <div className="flex flex-col gap-6 lg:grid lg:min-h-[28rem] lg:grid-cols-[minmax(0,30rem)_minmax(0,1fr)]">
-          <ProjectFiles key={project.path} dir={project.path} onError={closingFailed} />
+          <ProjectFiles
+            key={`${project.path}:${emptied}`}
+            dir={project.path}
+            onError={closingFailed}
+          />
           {/* Beside the files, this column is as tall as they are: the start of a new session stays in view at
               its foot, and the sessions scroll above it. */}
           <div className="min-w-0 lg:relative">
@@ -227,7 +300,7 @@ export function ProjectScreen({
                 />
               </div>
               <div className="shrink-0">
-                <NewSession onChoose={openForm} />
+                <ModeChoice busy={busy} onGreenfield={chooseGreenfield} />
               </div>
             </div>
           </div>
@@ -266,6 +339,27 @@ export function ProjectScreen({
         {setting && <AgentCards agents={agents} setAgents={setAgents} />}
       </form>
 
+      <AlertDialog open={found !== null} onOpenChange={(next) => !next && setFound(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Empty {project.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              A greenfield session starts from an empty folder.{' '}
+              <span className="wrap-anywhere">{project.path}</span> holds{' '}
+              {found?.length === 1 ? '1 item' : `${found?.length} items`}:{' '}
+              <span className="wrap-anywhere">{found?.slice(0, NAMED).join(', ')}</span>
+              {found !== null && found.length > NAMED && ` and ${found.length - NAMED} more`}. All
+              of it goes to the Trash, hidden files too: you can take it back from there.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={empty}>
+              Move all to Trash
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <StartProblems problems={problems} title={failed} onClose={() => setProblems(null)} />
     </main>
   )

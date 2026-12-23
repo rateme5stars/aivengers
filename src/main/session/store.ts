@@ -62,7 +62,7 @@ export class SessionStore {
   private readonly waiting = new Map<string, { saved: Saved; timer: NodeJS.Timeout }>()
 
   /** @param dir The app's data folder. */
-  constructor(private readonly dir: string) {}
+  constructor(readonly dir: string) {}
 
   /** Keeps a session. Changes come often while agents work: they are written together. */
   save(saved: Saved): void {

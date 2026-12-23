@@ -67,6 +67,7 @@ describe('LiveSession', () => {
     const { session } = live(open)
 
     expect(session.snapshot()).toEqual({
+      session: SESSION.id,
       version: 0,
       agents: {
         Planner: {
