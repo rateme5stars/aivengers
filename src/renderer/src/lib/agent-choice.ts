@@ -26,6 +26,27 @@ export function firstChoice(catalog: AgentCatalog): AgentChoice {
   return { model: model?.id ?? '', effort: model?.defaultEffort ?? '', mode: '' }
 }
 
+/**
+ * A choice with every field filled, for the agents the app adds by itself
+ * while it is developed: what the CLI says it uses, and where it says
+ * nothing, the first value it offers.
+ */
+export function filledChoice(catalog: AgentCatalog): AgentChoice {
+  const model = catalog.models.find((one) => one.isDefault) ?? catalog.models.at(0)
+  return {
+    model: model?.id ?? '',
+    effort: model?.defaultEffort ?? model?.efforts.at(0) ?? '',
+    mode: catalog.modes.at(0)?.id ?? ''
+  }
+}
+
+/**
+ * While the app is developed (`npm run dev`), the form starts with one agent
+ * for each CLI on this computer, every field chosen, so that a session can
+ * start at once. The app a user installs starts with no agent.
+ */
+export const ADDS_AGENTS_BY_ITSELF = import.meta.env.MODE === 'development'
+
 /** The fields of an agent still to choose: those its CLI offers values for. */
 export function emptyFields(catalog: AgentCatalog, choice: AgentChoice): string[] {
   const model = catalog.models.find((one) => one.id === choice.model)

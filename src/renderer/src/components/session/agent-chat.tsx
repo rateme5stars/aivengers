@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Ban, ChevronRight, CircleAlert, Wrench } from 'lucide-react'
 import type { Activity, AgentCatalog, AgentChange, AgentView, Session } from '@shared/api'
+import { CopyButton } from '@/components/copy-button'
 import { Markdown } from '@/components/markdown'
 import { PlanLimitsLine } from '@/components/plan-limits'
 import { Badge } from '@/components/ui/badge'
@@ -22,20 +23,27 @@ function Entry({
 }): React.JSX.Element | null {
   switch (entry.kind) {
     case 'text':
-      // What the agent wrote, in a frame of its own colour.
+      // What the agent wrote, in a frame of its own colour; the button copies it as it was written.
       return (
-        <Markdown
-          text={entry.text}
-          className="rounded-lg border border-(--who)/45 bg-(--who)/5 p-3"
-        />
+        <div className="group/reply relative rounded-lg border border-(--who)/45 bg-(--who)/5 p-3">
+          <Markdown text={entry.text} />
+          <CopyButton
+            text={entry.text}
+            label="Copy what the agent wrote"
+            className="absolute top-1.5 right-1.5 bg-background/80 opacity-0 group-hover/reply:opacity-100 focus-visible:opacity-100"
+          />
+        </div>
       )
     case 'sent':
       return (
         <Collapsible className="rounded-lg border border-(--tone-info)/25 bg-(--tone-info)/8 text-sm">
-          <CollapsibleTrigger className="group flex w-full items-center gap-1 px-3 py-2 text-left text-xs font-medium text-(--tone-info)">
-            <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-            Sent to the agent
-          </CollapsibleTrigger>
+          <div className="flex items-center gap-1 pr-1.5">
+            <CollapsibleTrigger className="group flex min-w-0 flex-1 items-center gap-1 px-3 py-2 text-left text-xs font-medium text-(--tone-info)">
+              <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+              Sent to the agent
+            </CollapsibleTrigger>
+            <CopyButton text={entry.text} label="Copy what was sent to the agent" />
+          </div>
           <CollapsibleContent>
             <p className="wrap-anywhere px-3 pb-3 whitespace-pre-wrap">{entry.text}</p>
           </CollapsibleContent>

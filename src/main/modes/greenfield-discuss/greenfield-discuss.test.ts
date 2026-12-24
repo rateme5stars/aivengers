@@ -48,10 +48,21 @@ describe('GreenfieldDiscuss', () => {
     expect(planner.text).toContain('do not create or edit files')
     expect(planner.text).toContain('files the user attached are listed after the goal')
     expect(planner.text).toContain('Stay tech-agnostic')
-    expect(planner.text).toContain('Ask ONLY blocking questions')
+    expect(planner.text).toContain('Ask anything you are unsure about')
     expect(planner.text).toContain('Questions for the user:')
     expect(planner.text).toContain('No questions.')
-    expect(planner.text).toContain('Assumptions:')
+    // No assumptions in this turn: one is noted only when the user says to decide.
+    expect(planner.text).not.toContain('Assumptions:')
+    expect(planner.text).toContain('Do not write assumptions now.')
+  })
+
+  it('tells each agent to note the technology the user decided, and not to discuss it', () => {
+    const [planner] = new GreenfieldDiscuss().messagesAtStart(BRIEF)
+
+    expect(planner.text).toContain('it is a constraint the user has already decided')
+    expect(planner.text).toContain('Do not question it, do not ask about it, and do not add to it.')
+    expect(planner.text).toContain('Constraints from the user:')
+    expect(planner.text).toContain("in the user's own words")
   })
 
   it('gives each agent the goal, the shared files, and its own context and files only', () => {

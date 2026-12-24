@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentCatalog } from '@shared/api'
-import { emptyFields, firstChoice, nameProblem, nextName, type FormAgent } from './agent-choice'
+import {
+  emptyFields,
+  filledChoice,
+  firstChoice,
+  nameProblem,
+  nextName,
+  type FormAgent
+} from './agent-choice'
 
 const CATALOG: AgentCatalog = {
   name: 'claude',
@@ -35,6 +42,24 @@ describe('firstChoice', () => {
     expect(firstChoice({ ...CATALOG, models: luna })).toEqual({
       model: 'luna',
       effort: 'medium',
+      mode: ''
+    })
+  })
+})
+
+describe('filledChoice', () => {
+  it('fills every field: what the CLI uses, else the first value it offers', () => {
+    const filled = filledChoice(CATALOG)
+
+    expect(filled).toEqual({ model: 'opus', effort: 'low', mode: 'plan' })
+    expect(emptyFields(CATALOG, filled)).toEqual([])
+    // No default model: the first one, with its default effort.
+    const noDefault = { ...CATALOG, models: CATALOG.models.slice(1) }
+    expect(filledChoice(noDefault)).toEqual({ model: 'luna', effort: 'medium', mode: 'plan' })
+    // A CLI that offers nothing leaves the fields empty.
+    expect(filledChoice({ ...CATALOG, models: [], modes: [] })).toEqual({
+      model: '',
+      effort: '',
       mode: ''
     })
   })

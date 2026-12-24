@@ -38,10 +38,10 @@ const seen = vi.fn<(agents: FormAgent[]) => void>()
 const agents = (): FormAgent[] => seen.mock.lastCall![0]
 
 /** The cards with the state of a form around them. */
-function Cards(): React.JSX.Element {
+function Cards({ addsAgentsByItself }: { addsAgentsByItself?: boolean }): React.JSX.Element {
   const [own, setOwn] = useState<FormAgent[]>([])
   seen(own)
-  return <AgentCards agents={own} setAgents={setOwn} />
+  return <AgentCards agents={own} setAgents={setOwn} addsAgentsByItself={addsAgentsByItself} />
 }
 
 const card = (name: string): HTMLElement =>
@@ -66,6 +66,25 @@ describe('AgentCards', () => {
       'Reading the options of the agents: 0 of 1'
     )
     expect(screen.queryByRole('button', { name: /^Add a/ })).not.toBeInTheDocument()
+  })
+
+  it('adds one ready agent for each installed CLI when told to, and only once', async () => {
+    const user = userEvent.setup()
+    answer({})
+    render(<Cards addsAgentsByItself />)
+
+    const remove = await screen.findByRole('button', { name: 'Remove Claude Code 1' })
+    expect(agents()).toMatchObject([
+      {
+        brand: 'claude',
+        name: 'Claude Code 1',
+        choice: { model: 'opus', effort: 'low', mode: 'plan' }
+      }
+    ])
+
+    // One the user removes does not come back.
+    await user.click(remove)
+    expect(agents()).toEqual([])
   })
 
   it('shows the plan of an installed CLI, with no agent until the user adds one', async () => {

@@ -15,6 +15,12 @@ const testData = process.env['AIVENGERS_DATA']
 if (testData) app.setPath('userData', testData)
 const dataDir = testData || join(homedir(), '.aivengers')
 
+// A test of the whole app runs while the user works in other windows: with
+// this set, the app stays behind them. Its window is made and works, but is
+// never shown, and on macOS the app stays out of the Dock.
+const inBackground = process.env['AIVENGERS_BACKGROUND'] === '1'
+if (inBackground && process.platform === 'darwin') app.setActivationPolicy('accessory')
+
 function createWindow(): void {
   // Create the browser window.
   const mainWindow = new BrowserWindow({
@@ -32,7 +38,7 @@ function createWindow(): void {
   })
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
+    if (!inBackground) mainWindow.show()
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {

@@ -85,7 +85,8 @@ export async function launch(
 ): Promise<ElectronApplication> {
   const app = await electron.launch({
     args: [BUILT],
-    env: { ...process.env, AIVENGERS_DATA: home.data, ...env }
+    // The app stays behind the windows the user works in while the tests run.
+    env: { ...process.env, AIVENGERS_DATA: home.data, AIVENGERS_BACKGROUND: '1', ...env }
   })
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })

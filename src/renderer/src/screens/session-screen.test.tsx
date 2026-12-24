@@ -192,6 +192,26 @@ describe('SessionScreen', () => {
     expect(within(log).getByText('tea').tagName).toBe('STRONG')
   })
 
+  it('copies what was sent to an agent, and what the agent wrote, as written', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Planner' }))
+    planner('waiting', [
+      { kind: 'sent', text: 'Read the README' },
+      { kind: 'text', text: 'It is a **tea** shop.' },
+      { kind: 'turn_end' }
+    ])
+    const log = screen.getByRole('log', { name: 'Activity of Planner' })
+
+    await user.click(within(log).getByRole('button', { name: 'Copy what was sent to the agent' }))
+    expect(await navigator.clipboard.readText()).toBe('Read the README')
+    // Copying does not open the message.
+    expect(within(log).queryByText('Read the README')).not.toBeInTheDocument()
+
+    await user.click(within(log).getByRole('button', { name: 'Copy what the agent wrote' }))
+    expect(await navigator.clipboard.readText()).toBe('It is a **tea** shop.')
+  })
+
   it('asks the user, one request at a time, what the agents ask permission for', async () => {
     const user = userEvent.setup()
     show()

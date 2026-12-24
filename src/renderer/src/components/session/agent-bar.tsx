@@ -1,9 +1,6 @@
-import { useEffect, useState } from 'react'
-import { Check, Copy } from 'lucide-react'
 import type { AgentCatalog, AgentChange } from '@shared/api'
 import { AgentFields } from '@/components/agent-fields'
-import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { CopyButton } from '@/components/copy-button'
 
 /** The command that goes on with a conversation in a terminal, for each CLI. */
 const RESUME: Record<string, (id: string) => string> = {
@@ -19,38 +16,21 @@ const RESUME: Record<string, (id: string) => string> = {
  * terminal, in the project folder.
  */
 function SessionId({ brand, id }: { brand: string; id: string }): React.JSX.Element {
-  const [copied, setCopied] = useState(false)
-  useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(false), 1500)
-    return () => clearTimeout(timer)
-  }, [copied])
   const resume = RESUME[brand]?.(id)
-  const copy = resume ?? id
 
   return (
     <div className="ml-auto flex shrink-0 items-center gap-2">
       <span className="text-xs text-muted-foreground">Session</span>
       <code className="font-mono text-xs">{id}</code>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={resume === undefined ? 'Copy the session id' : 'Copy the command to resume'}
-            onClick={() => void navigator.clipboard.writeText(copy).then(() => setCopied(true))}
-          >
-            {copied ? <Check /> : <Copy />}
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>
-          {copied
-            ? 'Copied'
-            : resume === undefined
-              ? 'Copy the session id'
-              : `Copy “${resume}”, to run in the project folder`}
-        </TooltipContent>
-      </Tooltip>
+      <CopyButton
+        text={resume ?? id}
+        label={resume === undefined ? 'Copy the session id' : 'Copy the command to resume'}
+        hint={
+          resume === undefined
+            ? 'Copy the session id'
+            : `Copy “${resume}”, to run in the project folder`
+        }
+      />
     </div>
   )
 }

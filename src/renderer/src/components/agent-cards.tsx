@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useState, type Dispatch, type SetStateAction } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction
+} from 'react'
 import { Loader2, Plus, X } from 'lucide-react'
 import type { AgentCatalog, AgentRef } from '@shared/api'
 import { AgentFields } from '@/components/agent-fields'
@@ -20,7 +28,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
 import { Textarea } from '@/components/ui/textarea'
-import { firstChoice, nameProblem, nextName, type FormAgent } from '@/lib/agent-choice'
+import {
+  ADDS_AGENTS_BY_ITSELF,
+  filledChoice,
+  firstChoice,
+  nameProblem,
+  nextName,
+  type FormAgent
+} from '@/lib/agent-choice'
 import { agentColor } from '@/lib/agents'
 import { errorText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
@@ -40,10 +55,13 @@ interface Failed {
  */
 export function AgentCards({
   agents,
-  setAgents
+  setAgents,
+  addsAgentsByItself = ADDS_AGENTS_BY_ITSELF
 }: {
   agents: FormAgent[]
   setAgents: Dispatch<SetStateAction<FormAgent[]>>
+  /** Adds one agent for each CLI as soon as its options are read, every field chosen. */
+  addsAgentsByItself?: boolean
 }): React.JSX.Element {
   const id = useId()
   const [clis, setClis] = useState<AgentRef[]>()
@@ -76,6 +94,34 @@ export function AgentCards({
       live = false
     }
   }, [])
+
+  // The CLIs that got their agent already: one the user removes does not come back.
+  const addedByItself = useRef(new Set<string>())
+  useEffect(() => {
+    if (!addsAgentsByItself) return
+    for (const cli of clis ?? []) {
+      const catalog = catalogs[cli.name]
+      if (catalog === undefined || 'failed' in catalog) continue
+      if (addedByItself.current.has(cli.name)) continue
+      addedByItself.current.add(cli.name)
+      setAgents((all) =>
+        all.some((agent) => agent.brand === cli.name)
+          ? all
+          : [
+              ...all,
+              {
+                id: crypto.randomUUID(),
+                brand: cli.name,
+                name: nextName(all, cli.title),
+                catalog,
+                choice: filledChoice(catalog),
+                context: '',
+                files: []
+              }
+            ]
+      )
+    }
+  }, [addsAgentsByItself, clis, catalogs, setAgents])
 
   /** Changes one agent of the form. */
   const change = (agentId: string, next: Partial<FormAgent>): void =>
