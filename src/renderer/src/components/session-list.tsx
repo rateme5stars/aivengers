@@ -34,7 +34,7 @@ const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle:
 const TITLE_MAX = 80
 
 /** How many agents of each CLI a session has, in the order they come. */
-function brandsOf(
+function agentCountByBrand(
   agents: SessionInfo['agents']
 ): { brand: string; title: string; count: number }[] {
   const brands = new Map<string, { brand: string; title: string; count: number }>()
@@ -72,7 +72,7 @@ export function SessionList({
   const renameId = useId()
   if (sessions.length === 0) return null
 
-  function rename(event: React.FormEvent): void {
+  function submitRename(event: React.FormEvent): void {
     event.preventDefault()
     if (renaming !== null) onRename(renaming, draft)
     setRenaming(null)
@@ -105,7 +105,7 @@ export function SessionList({
                   )}
                   <span aria-hidden>·</span>
                   <span className="flex items-center gap-2">
-                    {brandsOf(session.agents).map(({ brand, title, count }) => (
+                    {agentCountByBrand(session.agents).map(({ brand, title, count }) => (
                       <span
                         key={brand}
                         className="flex items-center gap-0.5"
@@ -171,7 +171,7 @@ export function SessionList({
         </ul>
         <Dialog open={renaming !== null} onOpenChange={(open) => !open && setRenaming(null)}>
           <DialogContent>
-            <form className="flex flex-col gap-4" onSubmit={rename}>
+            <form className="flex flex-col gap-4" onSubmit={submitRename}>
               <DialogHeader>
                 <DialogTitle>Rename the session</DialogTitle>
                 <DialogDescription>

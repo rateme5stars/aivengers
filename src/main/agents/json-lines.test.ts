@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { JsonLines } from './json-lines'
-import { readHelp, run } from './run'
+import { readHelp, runCli } from './run'
 import type { Located } from './agents'
 
 let folder: string
@@ -50,43 +50,45 @@ describe('JsonLines', () => {
     const { located, file } = await cli(SERVER)
     const server = JsonLines.start({ ...located }, [file], false)
 
-    expect(await server.request('echo', { a: 1 })).toEqual({ got: { a: 1 }, versioned: false })
-    server.close()
+    expect(await server.sendRequest('echo', { a: 1 })).toEqual({ got: { a: 1 }, versioned: false })
+    server.closeConnection()
   })
 
   it('says "jsonrpc": "2.0" when the protocol wants it', async () => {
     const { located, file } = await cli(SERVER)
     const agent = JsonLines.start(located, [file], true)
 
-    expect(await agent.request('echo', {})).toMatchObject({ versioned: true })
-    agent.close()
+    expect(await agent.sendRequest('echo', {})).toMatchObject({ versioned: true })
+    agent.closeConnection()
   })
 
   it("rejects with the CLI's own message when it answers with an error", async () => {
     const { located, file } = await cli(SERVER)
     const server = JsonLines.start(located, [file], false)
 
-    await expect(server.request('fail', {})).rejects.toThrow('Not signed in')
-    server.close()
+    await expect(server.sendRequest('fail', {})).rejects.toThrow('Not signed in')
+    server.closeConnection()
   })
 
   it('rejects with the reason the CLI gives under a general error', async () => {
     const { located, file } = await cli(SERVER)
     const agent = JsonLines.start(located, [file], true)
 
-    await expect(agent.request('pay', {})).rejects.toThrow(
+    await expect(agent.sendRequest('pay', {})).rejects.toThrow(
       /^Internal error: API error \(status 402 Payment Required\)$/
     )
-    await expect(agent.request('mode', {})).rejects.toThrow(/^Invalid params: unknown mode id: x$/)
-    agent.close()
+    await expect(agent.sendRequest('mode', {})).rejects.toThrow(
+      /^Invalid params: unknown mode id: x$/
+    )
+    agent.closeConnection()
   })
 
   it('rejects with what the CLI wrote when it stops before answering, and tells who listens', async () => {
     const { located, file } = await cli(SERVER)
     const server = JsonLines.start(located, [file], false)
-    const ended = new Promise<Error>((done) => server.onEnd(done))
+    const ended = new Promise<Error>((done) => server.onConnectionEnd(done))
 
-    await expect(server.request('stop', {})).rejects.toThrow('Error: it broke')
+    await expect(server.sendRequest('stop', {})).rejects.toThrow('Error: it broke')
     expect((await ended).message).toBe('Error: it broke')
   })
 
@@ -102,14 +104,14 @@ describe('JsonLines', () => {
     )
     agent.onRequest((method, params) => ({ method, params, allow: false }))
 
-    agent.notify('ask')
+    agent.sendNotification('ask')
 
     expect(await answered).toEqual({
       jsonrpc: '2.0',
       id: 'q1',
       result: { method: 'session/request_permission', params: { what: 'rm' }, allow: false }
     })
-    agent.close()
+    agent.closeConnection()
   })
 
   it('starts the CLI in the folder it is given', async () => {
@@ -119,8 +121,8 @@ describe('JsonLines', () => {
     `)
     const server = JsonLines.start(located, [file], false, folder)
 
-    expect(await server.request('where', {})).toBe(folder)
-    server.close()
+    expect(await server.sendRequest('where', {})).toBe(folder)
+    server.closeConnection()
   })
 })
 
@@ -138,20 +140,20 @@ describe('run and readHelp', () => {
       'echo >&2; echo "Error: not signed in" >&2; echo "Run tool --help" >&2; exit 2'
     )
 
-    await expect(run(located, ['usage'])).rejects.toThrow(/^Error: not signed in$/)
+    await expect(runCli(located, ['usage'])).rejects.toThrow(/^Error: not signed in$/)
   })
 
   it('gives the error, not what the CLI said it was doing first', async () => {
     const said = await shellCli(
       'echo "Fetching available models..." >&2; echo "connection reset" >&2; exit 1'
     )
-    await expect(run(said, ['models'])).rejects.toThrow(/^connection reset$/)
+    await expect(runCli(said, ['models'])).rejects.toThrow(/^connection reset$/)
   })
 
   it('says the CLI took too long when its time is up', async () => {
     const slow = await shellCli('echo "Fetching available models..." >&2; sleep 5')
 
-    await expect(run(slow, ['models'], 300)).rejects.toThrow(
+    await expect(runCli(slow, ['models'], 300)).rejects.toThrow(
       /^“tool models” did not finish within 0.3 s\.$/
     )
   })
@@ -159,7 +161,7 @@ describe('run and readHelp', () => {
   it('gives what the CLI printed when it succeeds', async () => {
     const located = await shellCli('echo "$1 $2"')
 
-    expect(await run(located, ['usage', '--json'])).toBe('usage --json\n')
+    expect(await runCli(located, ['usage', '--json'])).toBe('usage --json\n')
   })
 
   it('reads a help printed on standard error, as Go CLIs print it', async () => {

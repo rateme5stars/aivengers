@@ -8,7 +8,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { effortWith, type AgentChoice } from '@/lib/agent-choice'
+import { effortForModel, type AgentChoice } from '@/lib/agent-choice'
 import { cn } from '@/lib/utils'
 
 interface Choice {
@@ -55,7 +55,7 @@ export function AgentFields({
       pick: (next) => ({
         ...value,
         model: next,
-        effort: effortWith(
+        effort: effortForModel(
           catalog.models.find((one) => one.id === next),
           value.effort
         )

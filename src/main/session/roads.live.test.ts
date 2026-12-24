@@ -7,11 +7,11 @@ import { promisify } from 'util'
 import { describe, expect, it } from 'vitest'
 import type { Activity, AgentSetting } from '../../shared/api'
 import { locateAgents, type Located } from '../agents/agents'
-import { run } from '../agents/run'
+import { runCli } from '../agents/run'
 import { openAgy } from './agy'
 import { openClaude } from './claude'
 import { openCodex } from './codex'
-import { forget } from './forget'
+import { forgetConversation } from './forget'
 import { openGrok } from './grok'
 import type { AgentRoad, Listener } from './agent'
 
@@ -57,7 +57,7 @@ async function kept(brand: string, located: Located, id: string, folder: string)
   if (brand === 'claude') return (await getSessionInfo(id, { dir: folder })) !== undefined
   // Without a limit, agy lists only the biggest twenty.
   if (brand === 'agy') {
-    return (await run(located, ['conversations', 'list', '--limit', '0'])).includes(id)
+    return (await runCli(located, ['conversations', 'list', '--limit', '0'])).includes(id)
   }
   // Grok lists the sessions of the folder it runs in.
   if (brand === 'grok') {
@@ -88,7 +88,7 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
       }
       let agent = await open(located, { brand, name: 'Live', ...setting }, folder, listen)
       try {
-        const answer = await agent.send(
+        const answer = await agent.sendMessage(
           'Read the file note.txt in this folder, then reply with the secret word only.'
         )
         console.log(`${brand} answered: ${answer}`)
@@ -99,10 +99,10 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
         expect(await kept(brand, located, conversation!, folder)).toBe(true)
 
         // Closed, then opened again with the id: the agent remembers, and the id stays.
-        agent.close()
+        agent.closeCli()
         const first = conversation!
         agent = await open(located, { brand, name: 'Live', ...setting }, folder, listen, first)
-        const again = await agent.send(
+        const again = await agent.sendMessage(
           'What was the secret word in the file you read before? Reply with it only, without reading anything.'
         )
         console.log(
@@ -111,8 +111,8 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
         expect(again.toLowerCase()).toContain('lantern')
         expect(conversation).toBe(first)
       } finally {
-        agent.close()
-        if (conversation !== undefined) await forget(brand, conversation, folder)
+        agent.closeCli()
+        if (conversation !== undefined) await forgetConversation(brand, conversation, folder)
         await rm(folder, { recursive: true, force: true })
       }
       expect(await kept(brand, located, conversation!, folder)).toBe(false)
@@ -141,7 +141,7 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
     }
     const ask = async (agent: AgentRoad, message: string): Promise<string | undefined> => {
       try {
-        const answer = await agent.send(message)
+        const answer = await agent.sendMessage(message)
         console.log(`grok answered: ${answer}`)
         return answer
       } catch (error) {
@@ -158,11 +158,11 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
       expect(conversation).toMatch(/^[0-9a-f-]{20,}$/)
       expect(await kept('grok', located, conversation!, folder)).toBe(true)
 
-      agent.close()
+      agent.closeCli()
       const first = conversation!
       agent = await openGrok(located, setting, folder, { listen, resume: first })
       expect(conversation).toBe(first)
-      await expect(agent.configure({ ...setting, mode: 'plan' })).rejects.toThrow(
+      await expect(agent.changeSetting({ ...setting, mode: 'plan' })).rejects.toThrow(
         'only in a new session'
       )
       if (answer !== undefined) {
@@ -173,8 +173,8 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
         expect(again?.toLowerCase()).toContain('hi')
       }
     } finally {
-      agent.close()
-      if (conversation !== undefined) await forget('grok', conversation, folder)
+      agent.closeCli()
+      if (conversation !== undefined) await forgetConversation('grok', conversation, folder)
     }
     // Grok lists the sessions of a folder from inside it: the folder goes last.
     expect(await kept('grok', located, conversation!, folder)).toBe(false)

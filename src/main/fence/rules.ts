@@ -75,7 +75,7 @@ export function isSecret(name: string): boolean {
 }
 
 /** A path, as a regular expression that matches it alone. */
-function literally(path: string): string {
+function exactPathPattern(path: string): string {
   return path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
@@ -85,16 +85,16 @@ export function personalRoots(platform: NodeJS.Platform, home: string): string[]
     platform === 'darwin'
       ? ['/Users', '/Volumes']
       : ['/home', '/root', '/mnt', '/media', '/run/media', '/srv']
-  return roots.some((root) => within(root, home)) ? roots : [...roots, home]
+  return roots.some((root) => isInside(root, home)) ? roots : [...roots, home]
 }
 
 /** Whether `path` is `folder` or inside it. */
-export function within(folder: string, path: string): boolean {
+export function isInside(folder: string, path: string): boolean {
   return path === folder || path.startsWith(folder.endsWith('/') ? folder : folder + '/')
 }
 
 /** The folders above a path, the nearest first, without the root of the disk. */
-function above(path: string): string[] {
+function foldersAbove(path: string): string[] {
   const folders: string[] = []
   for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) {
     folders.push(path.slice(0, at))
@@ -102,16 +102,18 @@ function above(path: string): string[] {
   return folders
 }
 
-function quoted(path: string): string {
+function quotedPath(path: string): string {
   return `"${path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
-function subpaths(paths: string[]): string {
-  return paths.map((path) => `(subpath ${quoted(path)})`).join(' ')
+function subpathRules(paths: string[]): string {
+  return paths.map((path) => `(subpath ${quotedPath(path)})`).join(' ')
 }
 
-function openings(open: Opening[]): string {
-  return open.map((one) => `(${one.prefix ? 'prefix' : 'subpath'} ${quoted(one.path)})`).join(' ')
+function openingRules(open: Opening[]): string {
+  return open
+    .map((one) => `(${one.prefix ? 'prefix' : 'subpath'} ${quotedPath(one.path)})`)
+    .join(' ')
 }
 
 /** The services through which a program asks macOS to start another, outside the fence. */
@@ -130,59 +132,60 @@ const GIT_KEYCHAIN = '(regex #"/git-credential-osxkeychain$")'
  * an earlier one.
  */
 export function macProfile(fence: Fence): string {
-  const project = quoted(fence.project)
+  const project = quotedPath(fence.project)
   const writable = fence.open.filter((one) => one.write)
   // What the CLI only reads inside a folder it writes: its programs, which no command changes.
   const locked = fence.open.filter(
     (one) =>
-      !one.write && writable.some((open) => open.path !== one.path && within(open.path, one.path))
+      !one.write && writable.some((open) => open.path !== one.path && isInside(open.path, one.path))
   )
-  const written = [...(fence.readonly ? [] : [`(subpath ${project})`]), openings(writable)]
+  const written = [...(fence.readonly ? [] : [`(subpath ${project})`]), openingRules(writable)]
   const lines = [
     '(version 1)',
     '(allow default)',
     // Nothing is written but where the rules below say: no program of the machine, a CLI or a
     // tool of Homebrew, changes to run later outside the fence.
     '(deny file-write* (subpath "/"))',
-    `(allow file-write* (subpath "/dev") ${subpaths(fence.temp)})`,
-    `(deny file-read* file-write* ${subpaths(fence.roots)})`,
+    `(allow file-write* (subpath "/dev") ${subpathRules(fence.temp)})`,
+    `(deny file-read* file-write* ${subpathRules(fence.roots)})`,
     // The name and the size of a file stay visible, not its content, and a folder cannot be
     // listed. Without this a CLI cannot follow its own links or check a secure connection.
-    `(allow file-read-metadata ${subpaths(fence.roots)})`,
-    `(allow file-read* (subpath ${project}) ${openings(fence.open)})`
+    `(allow file-read-metadata ${subpathRules(fence.roots)})`,
+    `(allow file-read* (subpath ${project}) ${openingRules(fence.open)})`
   ]
   if (written.join('') !== '') lines.push(`(allow file-write* ${written.join(' ').trim()})`)
   // The project may lie in a temporary folder.
   if (fence.readonly) lines.push(`(deny file-write* (subpath ${project}))`)
-  if (locked.length > 0) lines.push(`(deny file-write* ${openings(locked)})`)
+  if (locked.length > 0) lines.push(`(deny file-write* ${openingRules(locked)})`)
   // A folder that holds a closed path keeps its name: renamed, it would take the path out of its
   // rule. What it holds still changes. The project and the folders above it keep theirs too.
-  const kept = new Set([fence.project, ...above(fence.project)])
+  const kept = new Set([fence.project, ...foldersAbove(fence.project)])
   for (const one of fence.closed) {
-    for (const folder of above(one.path)) if (within(fence.project, folder)) kept.add(folder)
+    for (const folder of foldersAbove(one.path))
+      if (isInside(fence.project, folder)) kept.add(folder)
   }
-  const literals = [...kept].sort().map((path) => `(literal ${quoted(path)})`)
+  const literals = [...kept].sort().map((path) => `(literal ${quotedPath(path)})`)
   lines.push(`(deny file-write* ${literals.join(' ')})`)
   // The files that hold secrets by their name, wherever they are in the project, the day they
   // are made too; their examples stay open.
-  const inside = `^${literally(fence.project)}/(.*/)?`
+  const inside = `^${exactPathPattern(fence.project)}/(.*/)?`
   lines.push(`(deny file-read* file-write* (regex #"${inside}(${SECRET})$"))`)
   lines.push(
     `(allow file-read*${fence.readonly ? '' : ' file-write*'} (regex #"${inside}${EXAMPLE}$"))`
   )
   if (fence.closed.length > 0) {
     const closed = fence.closed
-      .map((one) => `(${one.dir ? 'subpath' : 'literal'} ${quoted(one.path)})`)
+      .map((one) => `(${one.dir ? 'subpath' : 'literal'} ${quotedPath(one.path)})`)
       .join(' ')
     lines.push(`(deny file-read* file-write* ${closed})`)
   }
   // A socket in a closed folder is closed too: only the CLI's own stay open.
   const sockets = [
-    subpaths([...fence.roots, ...fence.sockets.map((one) => one.path)]),
+    subpathRules([...fence.roots, ...fence.sockets.map((one) => one.path)]),
     LAUNCHD_SOCKETS
   ].join(' ')
   lines.push(`(deny network-outbound ${sockets})`)
-  if (writable.length > 0) lines.push(`(allow network-outbound ${openings(writable)})`)
+  if (writable.length > 0) lines.push(`(allow network-outbound ${openingRules(writable)})`)
   lines.push(`(deny mach-lookup ${LAUNCHERS})`, '(deny appleevent-send)')
   // The keychain stays open to a CLI that keeps its login there, and with it every item that
   // trusts a helper: git's logins would come out without the user being asked.
@@ -203,11 +206,11 @@ export function linuxArguments(fence: Fence, exists: (path: string) => boolean):
   // A folder comes before what it holds, or it would lie over it.
   const open = [...fence.open].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   for (const one of open) {
-    if (!exists(one.path) || within(fence.project, one.path)) continue
+    if (!exists(one.path) || isInside(fence.project, one.path)) continue
     args.push(one.write ? '--bind' : '--ro-bind', one.path, one.path)
   }
   for (const one of fence.temp) {
-    if (exists(one) && !within(fence.project, one)) args.push('--bind', one, one)
+    if (exists(one) && !isInside(fence.project, one)) args.push('--bind', one, one)
   }
   // After the temporary folders: the project may lie in one.
   args.push(fence.readonly ? '--ro-bind' : '--bind', fence.project, fence.project)
@@ -229,7 +232,7 @@ export function linuxArguments(fence: Fence, exists: (path: string) => boolean):
 }
 
 /** The program and its arguments, inside the fence. Undefined on a platform without a sandbox. */
-export function fenced(
+export function fencedCommand(
   platform: NodeJS.Platform,
   fence: Fence,
   command: string,
@@ -263,11 +266,11 @@ export function toolFolders(
   const shared = [home, `${home}/.local`, `${home}/.config`, `${home}/Library`]
   for (const entry of path.split(':')) {
     if (entry === '' || !entry.startsWith('/')) continue
-    if (!roots.some((root) => within(root, entry))) continue
+    if (!roots.some((root) => isInside(root, entry))) continue
     const trimmed = posix.normalize(entry).replace(/(.)\/+$/, '$1')
     const parent = trimmed.replace(/\/bin$/, '')
-    const folder = shared.includes(parent) || !within(home, parent) ? trimmed : parent
-    if (others.some((one) => within(one, folder) || within(folder, one))) continue
+    const folder = shared.includes(parent) || !isInside(home, parent) ? trimmed : parent
+    if (others.some((one) => isInside(one, folder) || isInside(folder, one))) continue
     folders.add(folder)
   }
   folders.delete(home)

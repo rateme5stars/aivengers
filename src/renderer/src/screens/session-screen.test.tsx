@@ -42,12 +42,12 @@ const api = {
     push = listener
     return () => {}
   }),
-  snapshot: vi.fn(async (): Promise<SessionSnapshot | null> => null),
-  say: vi.fn(async () => {}),
+  sessionSnapshot: vi.fn(async (): Promise<SessionSnapshot | null> => null),
+  sendUserMessage: vi.fn(async () => {}),
   stopAgent: vi.fn(async () => {}),
   configureAgent: vi.fn(async () => {}),
   answerPermission: vi.fn(async () => {}),
-  catalog: vi.fn(async () => CATALOG),
+  readCatalog: vi.fn(async () => CATALOG),
   closeSession: vi.fn(async () => {})
 }
 
@@ -156,7 +156,7 @@ describe('SessionScreen', () => {
 
     await user.type(screen.getByLabelText('Private message to Planner'), 'Read the README{Enter}')
 
-    expect(api.say).toHaveBeenCalledWith(session.id, 'Planner', 'Read the README')
+    expect(api.sendUserMessage).toHaveBeenCalledWith(session.id, 'Planner', 'Read the README')
   })
 
   it('shows the steps while the agent works, and its answer at the end', async () => {
@@ -259,7 +259,7 @@ describe('SessionScreen', () => {
   })
 
   it('shows what happened before it listened: the goal the agents got at the start', async () => {
-    api.snapshot.mockResolvedValueOnce({
+    api.sessionSnapshot.mockResolvedValueOnce({
       session: session.id,
       version: 3,
       agents: { Planner: view('working', [{ kind: 'sent', text: session.goal }]) }
@@ -272,7 +272,7 @@ describe('SessionScreen', () => {
     expect(screen.getByRole('button', { name: 'Planner' }).closest('li')).toHaveTextContent(
       'working'
     )
-    expect(api.snapshot).toHaveBeenCalledWith(session.id)
+    expect(api.sessionSnapshot).toHaveBeenCalledWith(session.id)
   })
 
   it('leaves out the snapshots of another session that runs at the same time', async () => {
@@ -296,7 +296,7 @@ describe('SessionScreen', () => {
 
   it('keeps the newer snapshot when an older one comes late', async () => {
     let answer: (snapshot: SessionSnapshot) => void = () => {}
-    api.snapshot.mockReturnValueOnce(new Promise((done) => (answer = done)))
+    api.sessionSnapshot.mockReturnValueOnce(new Promise((done) => (answer = done)))
     const user = userEvent.setup()
     show()
     await user.click(screen.getByRole('button', { name: 'Planner' }))
@@ -350,16 +350,16 @@ describe('SessionScreen', () => {
 
   it('asks the CLI for its plan left again after a turn ends', async () => {
     show()
-    expect(api.catalog).not.toHaveBeenCalled()
+    expect(api.readCatalog).not.toHaveBeenCalled()
 
     planner('waiting', [{ kind: 'sent', text: 'Hi' }, { kind: 'turn_end' }])
 
-    await waitFor(() => expect(api.catalog).toHaveBeenCalledWith('claude'))
+    await waitFor(() => expect(api.readCatalog).toHaveBeenCalledWith('claude'))
   })
 
   it('shows what went wrong with a request', async () => {
-    api.say.mockRejectedValueOnce(
-      new Error("Error invoking remote method 'api:say': Error: The session is closed.")
+    api.sendUserMessage.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'api:sendUserMessage': Error: The session is closed.")
     )
     const user = userEvent.setup()
     show()

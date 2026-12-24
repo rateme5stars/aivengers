@@ -1,6 +1,6 @@
 import { readdir, realpath } from 'fs/promises'
 import { join, relative, resolve, sep } from 'path'
-import { personalRoots, within } from './fence/rules'
+import { personalRoots, isInside } from './fence/rules'
 import type { FolderEntry } from '../shared/api'
 
 /**
@@ -63,8 +63,8 @@ export function neverEmptied(
 ): string | undefined {
   const { platform, home, data } = place
   const kept =
-    within(folder, home) ||
-    within(folder, data) ||
+    isInside(folder, home) ||
+    isInside(folder, data) ||
     personalRoots(platform, home).includes(folder) ||
     OF_THE_USER.some((name) => folder === join(home, name)) ||
     // "/" and the folders in it.

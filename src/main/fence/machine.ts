@@ -4,11 +4,11 @@ import { homedir } from 'os'
 import { basename, delimiter, dirname, isAbsolute, join } from 'path'
 import type { ClosedPath } from '../../shared/api'
 import {
-  fenced,
+  fencedCommand,
   isSecret,
   personalRoots,
   toolFolders,
-  within,
+  isInside,
   type Closed,
   type Fence,
   type Opening
@@ -42,7 +42,7 @@ export interface Needs {
  * Codex keeps its login in a file, unless its settings say the keychain.
  * https://learn.chatgpt.com/docs/auth
  */
-function codexKeyring({ read, home }: Machine): boolean {
+function codexKeyring({ readText: read, home }: Machine): boolean {
   const settings = read(join(home, '.codex', 'config.toml')) ?? ''
   return /^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"/m.test(settings)
 }
@@ -100,16 +100,16 @@ export interface Machine {
   platform: NodeJS.Platform
   home: string
   /** The path as the system sees it, behind every link. A path that is not there stays as it is. */
-  real: (path: string) => string
+  realPath: (path: string) => string
   /** Whether a path is a folder; undefined when it is not there. */
   isFolder: (path: string) => boolean | undefined
   /** The words of a file; undefined when it cannot be read. */
-  read: (file: string) => string | undefined
+  readText: (file: string) => string | undefined
   /** What a folder holds; empty when it cannot be read. */
-  list?: (folder: string) => { name: string; dir: boolean }[]
+  listEntries?: (folder: string) => { name: string; dir: boolean }[]
 }
 
-function real(path: string): string {
+function realPathOf(path: string): string {
   try {
     return realpathSync(path)
   } catch {
@@ -117,7 +117,7 @@ function real(path: string): string {
   }
 }
 
-function isFolder(path: string): boolean | undefined {
+function isFolderAt(path: string): boolean | undefined {
   try {
     return statSync(path).isDirectory()
   } catch {
@@ -125,7 +125,7 @@ function isFolder(path: string): boolean | undefined {
   }
 }
 
-function read(file: string): string | undefined {
+function readTextOf(file: string): string | undefined {
   try {
     return readFileSync(file, 'utf8')
   } catch {
@@ -133,7 +133,7 @@ function read(file: string): string | undefined {
   }
 }
 
-function list(folder: string): { name: string; dir: boolean }[] {
+function listEntriesOf(folder: string): { name: string; dir: boolean }[] {
   try {
     return readdirSync(folder, { withFileTypes: true }).map((one) => ({
       name: one.name,
@@ -145,13 +145,13 @@ function list(folder: string): { name: string; dir: boolean }[] {
 }
 
 /** This machine. */
-export const here = (): Machine => ({
+export const thisMachine = (): Machine => ({
   platform: process.platform,
-  home: real(homedir()),
-  real,
-  isFolder,
-  read,
-  list
+  home: realPathOf(homedir()),
+  realPath: realPathOf,
+  isFolder: isFolderAt,
+  readText: readTextOf,
+  listEntries: listEntriesOf
 })
 
 /** Folders that hold no secret of the user's own, and too much to search. */
@@ -179,12 +179,12 @@ const NOT_SEARCHED = new Set([
  * sandbox, only the files found are closed.
  */
 export function secretsIn(project: string, machine: Machine, limit = 20_000): string[] {
-  if (machine.list === undefined) return []
+  if (machine.listEntries === undefined) return []
   const found: string[] = []
   const folders = [project]
   let seen = 0
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
-    for (const one of machine.list(folder)) {
+    for (const one of machine.listEntries(folder)) {
       if (++seen > limit) return found
       const path = join(folder, one.name)
       if (one.dir) {
@@ -205,14 +205,14 @@ export function buildFence(
   needs: Needs,
   programs: string[],
   env: NodeJS.ProcessEnv,
-  machine: Machine = here()
+  machine: Machine = thisMachine()
 ): Fence {
   const { platform, home } = machine
   const roots = personalRoots(platform, home)
-  const root = machine.real(project)
+  const root = machine.realPath(project)
   const open = new Map<string, Opening>()
   const add = (path: string, write: boolean, prefix?: boolean): void => {
-    const full = machine.real(path)
+    const full = machine.realPath(path)
     const before = open.get(full)
     open.set(full, {
       path: full,
@@ -230,17 +230,17 @@ export function buildFence(
   // a CLI that cannot write its login there keeps it in its own folder.
   if (keychain && platform === 'darwin') add(join(home, 'Library/Keychains'), false)
   for (const program of programs) {
-    const found = machine.real(program)
+    const found = machine.realPath(program)
     // The folder of the program: what it loads lies beside it.
-    if (roots.some((one) => within(one, found))) add(dirname(found), false)
+    if (roots.some((one) => isInside(one, found))) add(dirname(found), false)
   }
   // The folders of the other CLIs stay closed: one CLI never reads the login of another.
   const others = Object.values(NEEDS)
     .filter((one) => one !== needs)
     .flatMap((one) => [
-      ...one.own.map((own) => machine.real(join(home, own.path))),
+      ...one.own.map((own) => machine.realPath(join(home, own.path))),
       ...(one.moved !== undefined && isAbsolute(env[one.moved] ?? '')
-        ? [machine.real(env[one.moved] as string)]
+        ? [machine.realPath(env[one.moved] as string)]
         : [])
     ])
   for (const folder of toolFolders(env.PATH ?? '', home, roots, others)) add(folder, false)
@@ -248,25 +248,25 @@ export function buildFence(
 
   const closed: Closed[] = closedPaths
     .map((one) => {
-      const full = machine.real(join(root, one.path))
+      const full = machine.realPath(join(root, one.path))
       // Not there yet: closed as a file, for the day it is.
       return { path: full, dir: machine.isFolder(full) === true }
     })
     // A closed path that lies outside the project is no path of the project.
-    .filter((one) => within(root, one.path) && one.path !== root)
+    .filter((one) => isInside(root, one.path) && one.path !== root)
   // The files that hold secrets by their name, closed without the user ticking them.
   for (const path of secretsIn(root, machine)) {
-    if (!closed.some((one) => within(one.path, path))) closed.push({ path, dir: false })
+    if (!closed.some((one) => isInside(one.path, path))) closed.push({ path, dir: false })
   }
 
   const sockets: Closed[] = []
   const agent = env.SSH_AUTH_SOCK
   if (agent !== undefined && isAbsolute(agent))
-    sockets.push({ path: machine.real(agent), dir: false })
+    sockets.push({ path: machine.realPath(agent), dir: false })
   // On Linux the Secret Service and the other sockets of the user are in the folder of its session.
   const runtime = env.XDG_RUNTIME_DIR
   if (platform === 'linux' && !keychain && runtime !== undefined && isAbsolute(runtime)) {
-    sockets.push({ path: machine.real(runtime), dir: true })
+    sockets.push({ path: machine.realPath(runtime), dir: true })
   }
   // The sockets of Docker and Podman: through them a program starts a container that sees the
   // whole disk, outside the fence. On macOS they lie in the home folder, which is closed already.
@@ -280,8 +280,8 @@ export function buildFence(
     ...(host?.startsWith('unix:///') ? [host.slice('unix://'.length)] : [])
   ]
   for (const engine of engines) {
-    const path = machine.real(engine)
-    if (sockets.some((one) => within(one.path, path))) continue
+    const path = machine.realPath(engine)
+    if (sockets.some((one) => isInside(one.path, path))) continue
     sockets.push({ path, dir: false })
   }
 
@@ -291,7 +291,7 @@ export function buildFence(
   )
   const tmpdir = env.TMPDIR
   if (tmpdir !== undefined && isAbsolute(tmpdir)) {
-    const own = machine.real(tmpdir)
+    const own = machine.realPath(tmpdir)
     temp.add(own)
     if (platform === 'darwin' && basename(own) === 'T') temp.add(join(dirname(own), 'C'))
   }
@@ -301,7 +301,7 @@ export function buildFence(
     // The app writes plans only: the agents change no file of the project.
     readonly: true,
     closed,
-    open: [...open.values()].filter((one) => !within(root, one.path)),
+    open: [...open.values()].filter((one) => !isInside(root, one.path)),
     roots,
     temp: [...temp],
     sockets,
@@ -310,7 +310,7 @@ export function buildFence(
 }
 
 /** Where a program on the PATH is. Undefined when it is not installed. */
-function whereIs(binary: string, path: string): string | undefined {
+function findOnPath(binary: string, path: string): string | undefined {
   for (const dir of path.split(delimiter)) {
     if (dir !== '' && existsSync(join(dir, binary))) return join(dir, binary)
   }
@@ -330,7 +330,10 @@ export function sandboxTool(platform = process.platform): string | undefined {
   }
   if (platform !== 'linux') return undefined
   if (linuxTool === undefined) {
-    const found = whereIs('bwrap', `${process.env.PATH ?? ''}${delimiter}/usr/bin${delimiter}/bin`)
+    const found = findOnPath(
+      'bwrap',
+      `${process.env.PATH ?? ''}${delimiter}/usr/bin${delimiter}/bin`
+    )
     let works = false
     if (found !== undefined) {
       try {
@@ -363,6 +366,6 @@ export function insideFence(
   const tool = sandboxTool(platform)
   if (fence === undefined || tool === undefined) return { file, args }
   // The sandbox starts the program by its real path: a link may lead through a closed folder.
-  const wrapped = fenced(platform, fence, real(file), args, existsSync)
+  const wrapped = fencedCommand(platform, fence, realPathOf(file), args, existsSync)
   return wrapped === undefined ? { file, args } : { file: tool, args: wrapped.args }
 }

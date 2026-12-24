@@ -10,7 +10,7 @@ import type {
 import { AGENTS, locateAgents } from '../agents/agents'
 import { posix } from 'path'
 import { fenceNote, fenceRules, pathRuleText } from '../fence/explain'
-import { buildFence, here, NEEDS, sandboxTool } from '../fence/machine'
+import { buildFence, thisMachine, NEEDS, sandboxTool } from '../fence/machine'
 import type { Fence } from '../fence/rules'
 import { appTools, type AppTools, type ToolsEndpoint } from '../tools/server'
 import type { AgentRoad, Listener } from './agent'
@@ -37,18 +37,18 @@ export type Opener = (
  * The road, whose first message carries `note` before the user's words when
  * there is one, and whose `closing` goes with it when it closes.
  */
-export function told(road: AgentRoad, note?: string, closing?: () => void): AgentRoad {
+export function withFirstNote(road: AgentRoad, note?: string, closing?: () => void): AgentRoad {
   let first = note !== undefined
   return {
-    send: (text) => {
+    sendMessage: (text) => {
       const sent = first ? `${note}\n\nThe user's message:\n${text}` : text
       first = false
-      return road.send(sent)
+      return road.sendMessage(sent)
     },
-    stop: () => road.stop(),
-    configure: (change) => road.configure(change),
-    close: () => {
-      road.close()
+    stopTurn: () => road.stopTurn(),
+    changeSetting: (change) => road.changeSetting(change),
+    closeCli: () => {
+      road.closeCli()
       closing?.()
     }
   }
@@ -56,8 +56,8 @@ export function told(road: AgentRoad, note?: string, closing?: () => void): Agen
 
 /** The app's tools for an agent inside `fence`: the rules of it. */
 export function fenceTools(fence: Fence, tools: AppTools = appTools): Promise<ToolsEndpoint> {
-  const real = here().real
-  return tools.endpoint({
+  const real = thisMachine().realPath
+  return tools.openEndpoint({
     rules: (path) =>
       // A path the agent names is from the project, behind every link, as the system sees it.
       path === undefined
@@ -67,7 +67,11 @@ export function fenceTools(fence: Fence, tools: AppTools = appTools): Promise<To
 }
 
 /** The fence, with `folders` opened to read: they hold the files the user gave the agent. */
-export function withGiven(fence: Fence, folders: string[], real = here().real): Fence {
+export function withGivenFolders(
+  fence: Fence,
+  folders: string[],
+  real = thisMachine().realPath
+): Fence {
   if (folders.length === 0) return fence
   const given = folders.map((path) => ({ path: real(path), write: false, given: true }))
   return { ...fence, open: [...fence.open, ...given] }
@@ -86,14 +90,18 @@ export function roadOpener(
   givenOf: (agent: SessionAgent) => string[] = () => []
 ): Opener {
   return async (agent, cwd, listen, resume) => {
-    const { road, fence, tools } = await openOne(agent, cwd, listen, closedOf, givenOf, resume)
+    const { road, fence, tools } = await openAgentCli(agent, cwd, listen, closedOf, givenOf, resume)
     if (fence === undefined) return road
-    return told(road, resume === undefined ? fenceNote(fence) : undefined, tools?.close)
+    return withFirstNote(
+      road,
+      resume === undefined ? fenceNote(fence) : undefined,
+      tools?.closeEndpoint
+    )
   }
 }
 
 /** The road to the CLI of one agent, and the fence it runs in. */
-async function openOne(
+async function openAgentCli(
   agent: SessionAgent,
   cwd: string,
   listen: Listener,
@@ -111,7 +119,10 @@ async function openOne(
   const fence =
     needs === undefined || sandboxTool() === undefined
       ? undefined
-      : withGiven(buildFence(cwd, await closedOf(), needs, [located.file], located.env), given)
+      : withGivenFolders(
+          buildFence(cwd, await closedOf(), needs, [located.file], located.env),
+          given
+        )
   // Inside the fence, the agent can ask the app for its rules.
   const tools = fence === undefined ? undefined : await fenceTools(fence)
   const ways = {
@@ -142,7 +153,7 @@ async function openOne(
       ...(tools === undefined ? {} : { tools })
     }
   } catch (error) {
-    tools?.close()
+    tools?.closeEndpoint()
     throw error
   }
 }
@@ -150,7 +161,8 @@ async function openOne(
 /** The road to each CLI, inside a fence that closes no path of the project. */
 export const openRoad: Opener = roadOpener()
 
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
 
 /**
  * How a turn of an agent ended. `done`: its CLI finished it. `failed`: the
@@ -169,9 +181,9 @@ export interface LiveAgent {
    * opens with the first one. A CLI takes one turn at a time: an agent that
    * is in one takes no message. Gives how the turn ended, when it did.
    */
-  send(text: string): Promise<TurnEnd>
+  sendMessage(text: string): Promise<TurnEnd>
   /** Stops the turn the agent is in: what it asked permission for is not answered any more. */
-  stop(): Promise<void>
+  stopTurn(): Promise<void>
 }
 
 /**
@@ -227,39 +239,39 @@ export class LiveSession {
   }
 
   /** Tells the window of a change. */
-  private changed(): void {
+  private publishChange(): void {
     this.version += 1
     this.publish(this.snapshot())
   }
 
   /** An agent of the session, by its name, to talk to. */
   agent(name: string): LiveAgent {
-    const agent = this.find(name)
+    const agent = this.findAgent(name)
     return {
-      send: (text) => {
-        this.find(name)
+      sendMessage: (text) => {
+        this.findAgent(name)
         if (text.trim() === '') throw new Error('The message is empty.')
         if (this.views[name].status === 'working') {
           throw new Error(`${name} is still working on its turn.`)
         }
         this.views[name].status = 'working'
-        this.add(name, { kind: 'sent', text })
-        return this.turn(agent, text)
+        this.addActivity(name, { kind: 'sent', text })
+        return this.runTurn(agent, text)
       },
-      stop: async () => {
-        this.find(name)
+      stopTurn: async () => {
+        this.findAgent(name)
         const road = this.roads.get(name)
         if (road === undefined || this.views[name].status !== 'working') return
         this.stopped.add(name)
-        this.withdraw(name)
-        await (await road).stop()
+        this.withdrawPermissions(name)
+        await (await road).stopTurn()
       }
     }
   }
 
   /** The user's answer to what an agent asks permission for. */
   answerPermission(name: string, id: string, allow: boolean): void {
-    this.find(name)
+    this.findAgent(name)
     const request = this.asked.get(id)
     if (request?.agent !== name)
       throw new Error(`${name} does not wait for this permission any more.`)
@@ -283,41 +295,41 @@ export class LiveSession {
         signal?.removeEventListener('abort', withdrawn)
         view.permissions = (view.permissions ?? []).filter((request) => request.id !== id)
         if (view.permissions.length === 0) delete view.permissions
-        if (!this.closed) this.changed()
+        if (!this.closed) this.publishChange()
         resolve(allowed)
       }
       signal?.addEventListener('abort', withdrawn, { once: true })
       this.asked.set(id, { agent: name, settle })
       view.permissions = [...(view.permissions ?? []), { id, ...asked }]
-      this.changed()
+      this.publishChange()
     })
   }
 
   /** Withdraws what agents ask permission for: those of one agent, or of every one. */
-  private withdraw(name?: string): void {
+  private withdrawPermissions(name?: string): void {
     for (const request of [...this.asked.values()]) {
       if (name === undefined || request.agent === name) request.settle(undefined)
     }
   }
 
   /** Changes the model, effort or mode of an agent: its CLI takes them for its next turn. */
-  async configure(name: string, change: AgentChange): Promise<void> {
-    this.find(name)
+  async configureAgent(name: string, change: AgentChange): Promise<void> {
+    this.findAgent(name)
     const road = this.roads.get(name)
     // A CLI that is not open yet opens with them.
-    if (road !== undefined) await (await road).configure(change)
+    if (road !== undefined) await (await road).changeSetting(change)
     if (this.closed) return
     this.views[name].setting = { ...change }
-    this.changed()
+    this.publishChange()
   }
 
   /**
    * Ends the session: the CLI of every agent stops, and nothing is published
    * any more. A turn that runs ends here, and says so.
    */
-  close(): void {
+  stopAllClis(): void {
     if (this.closed) return
-    this.withdraw()
+    this.withdrawPermissions()
     let ended = false
     for (const view of Object.values(this.views)) {
       if (view.status !== 'working') continue
@@ -328,51 +340,52 @@ export class LiveSession {
       )
       ended = true
     }
-    if (ended) this.changed()
+    if (ended) this.publishChange()
     this.closed = true
     for (const road of this.roads.values())
       road.then(
-        (open) => open.close(),
+        (open) => open.closeCli(),
         () => {}
       )
     this.roads.clear()
   }
 
-  private find(name: string): SessionAgent {
+  private findAgent(name: string): SessionAgent {
     if (this.closed) throw new Error('The session is closed.')
     const agent = this.session.agents.find((one) => one.name === name)
     if (agent === undefined) throw new Error(`No agent of the session is called ${name}.`)
     return agent
   }
 
-  private add(name: string, activity: Activity): void {
+  private addActivity(name: string, activity: Activity): void {
     if (this.closed) return
     this.views[name].activity.push(activity)
-    this.changed()
+    this.publishChange()
   }
 
   /** One turn: the message goes, the agent works, and the turn ends, well or not. */
-  private async turn(agent: SessionAgent, text: string): Promise<TurnEnd> {
+  private async runTurn(agent: SessionAgent, text: string): Promise<TurnEnd> {
     const { name } = agent
     let end: TurnEnd = { outcome: 'done' }
     try {
-      const road = await this.road(agent)
-      await road.send(text)
+      const road = await this.openAgentRoad(agent)
+      await road.sendMessage(text)
     } catch (error) {
-      end = { outcome: 'failed', error: reason(error) }
+      end = { outcome: 'failed', error: errorMessage(error) }
     }
     // A turn that was stopped is no failure, whatever the CLI says of it.
     if (this.stopped.delete(name)) end = { outcome: 'stopped' }
     // A session that closed ended its turns itself, and said so.
     if (this.closed) return { outcome: 'failed', error: 'The session closed during this turn.' }
-    if (end.outcome === 'failed') this.add(name, { kind: 'error', text: end.error! })
-    if (end.outcome === 'stopped') this.add(name, { kind: 'error', text: 'You stopped this turn.' })
+    if (end.outcome === 'failed') this.addActivity(name, { kind: 'error', text: end.error! })
+    if (end.outcome === 'stopped')
+      this.addActivity(name, { kind: 'error', text: 'You stopped this turn.' })
     this.views[name].status = 'waiting'
-    this.add(name, { kind: 'turn_end' })
+    this.addActivity(name, { kind: 'turn_end' })
     return end
   }
 
-  private road(agent: SessionAgent): Promise<AgentRoad> {
+  private openAgentRoad(agent: SessionAgent): Promise<AgentRoad> {
     let road = this.roads.get(agent.name)
     if (road === undefined) {
       const view = this.views[agent.name]
@@ -380,11 +393,11 @@ export class LiveSession {
         { ...agent, ...view.setting },
         this.session.project.path,
         {
-          activity: (activity) => this.add(agent.name, activity),
+          activity: (activity) => this.addActivity(agent.name, activity),
           session: (id) => {
             if (this.closed || view.sessionId === id) return
             view.sessionId = id
-            this.changed()
+            this.publishChange()
           },
           ask: (asked, signal) => this.askPermission(agent.name, asked, signal)
         },

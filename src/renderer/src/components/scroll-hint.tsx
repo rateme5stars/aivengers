@@ -34,7 +34,7 @@ export function ScrollHint({
 
   if (target === null || !away) return null
 
-  function go(): void {
+  function scrollToTarget(): void {
     if (target === null) return
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     target.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'center' })
@@ -47,7 +47,7 @@ export function ScrollHint({
     <Button
       type="button"
       className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full shadow-lg"
-      onClick={go}
+      onClick={scrollToTarget}
     >
       <ArrowDown data-icon="inline-start" className="motion-safe:animate-bounce" />
       {label}

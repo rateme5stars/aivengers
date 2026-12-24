@@ -23,7 +23,7 @@ export function Composer({
   const id = useId()
   const empty = text.trim() === ''
 
-  function submit(event: React.FormEvent): void {
+  function submitMessage(event: React.FormEvent): void {
     event.preventDefault()
     if (empty || onSend === undefined) return
     onSend(text.trim())
@@ -40,7 +40,7 @@ export function Composer({
   }
 
   return (
-    <form className="flex items-end gap-2 border-t p-3" onSubmit={submit}>
+    <form className="flex items-end gap-2 border-t p-3" onSubmit={submitMessage}>
       <Label htmlFor={id} className="sr-only">
         {label}
       </Label>

@@ -98,7 +98,7 @@ describe('openGrok', () => {
     })
     const agent = await openGrok(LOCATED, SETTING, '/w', { connect: () => rpc })
 
-    expect(await agent.send('Give me a random number')).toBe(
+    expect(await agent.sendMessage('Give me a random number')).toBe(
       '**42**\n\nWant another? Say the word.'
     )
   })
@@ -145,7 +145,7 @@ describe('openGrok', () => {
     const agent = await openGrok(LOCATED, SETTING, '/w', { connect: () => rpc })
     const before = rpc.calls.length
 
-    await agent.configure({ model: 'grok-5', effort: 'xhigh', mode: 'dontAsk' })
+    await agent.changeSetting({ model: 'grok-5', effort: 'xhigh', mode: 'dontAsk' })
     expect(rpc.calls.slice(before)).toEqual([
       ['session/set_model', { sessionId: 'g1', modelId: 'grok-5' }],
       [
@@ -155,7 +155,7 @@ describe('openGrok', () => {
     ])
 
     await expect(
-      agent.configure({ model: 'grok-5', effort: 'xhigh', mode: 'plan' })
+      agent.changeSetting({ model: 'grok-5', effort: 'xhigh', mode: 'plan' })
     ).rejects.toThrow('Grok takes another mode only in a new session.')
     expect(rpc.calls).toHaveLength(before + 2)
   })

@@ -15,12 +15,12 @@ beforeEach(() => {
     closedPaths: vi.fn().mockResolvedValue([]),
     setClosedPaths: vi.fn(async (_dir: string, closed: unknown) => closed),
     fenceState: vi.fn().mockResolvedValue({ enforced: true, platform: 'darwin' }),
-    agents: vi
+    listAgents: vi
       .fn()
       .mockResolvedValue([
         { name: 'claude', title: 'Claude Code', binary: 'claude', available: true }
       ]),
-    catalog: vi.fn(() => new Promise(() => {})),
+    readCatalog: vi.fn(() => new Promise(() => {})),
     listSessions: vi.fn().mockResolvedValue([])
   } as unknown as Window['api']
 })
@@ -288,7 +288,7 @@ describe('ProjectScreen', () => {
     }> {
       window.api = {
         ...window.api,
-        catalog: vi.fn().mockResolvedValue({
+        readCatalog: vi.fn().mockResolvedValue({
           name: 'claude',
           models: [{ id: 'opus', label: 'Opus', efforts: [], isDefault: true }],
           modes: [{ id: 'plan', label: 'plan' }],

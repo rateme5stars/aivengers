@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
-  fenced,
+  fencedCommand,
   isSecret,
   linuxArguments,
   macProfile,
@@ -215,12 +215,12 @@ describe('the rules of the fence', () => {
   })
 
   it('wraps the program for the system, and not where there is no sandbox', () => {
-    expect(fenced('darwin', fence, '/bin/agy', ['acp'], () => true)).toEqual({
+    expect(fencedCommand('darwin', fence, '/bin/agy', ['acp'], () => true)).toEqual({
       command: '/usr/bin/sandbox-exec',
       args: ['-p', macProfile(fence), '/bin/agy', 'acp']
     })
-    expect(fenced('linux', fence, '/bin/agy', ['acp'], () => true)?.command).toBe('bwrap')
-    expect(fenced('win32', fence, 'agy', ['acp'], () => true)).toBeUndefined()
+    expect(fencedCommand('linux', fence, '/bin/agy', ['acp'], () => true)?.command).toBe('bwrap')
+    expect(fencedCommand('win32', fence, 'agy', ['acp'], () => true)).toBeUndefined()
   })
 
   it('opens the tools that the user installed for themselves', () => {

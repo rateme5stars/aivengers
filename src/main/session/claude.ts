@@ -10,7 +10,7 @@ import {
 import { spawn } from 'child_process'
 import type { Activity, AgentChange, AgentSetting, PermissionAsk } from '../../shared/api'
 import type { Located } from '../agents/agents'
-import { object, text as textOf } from '../agents/catalog/collect'
+import { asObject, asText as textOf } from '../agents/catalog/collect'
 import { RULES_TOOL } from '../fence/explain'
 import { insideFence } from '../fence/machine'
 import type { Fence } from '../fence/rules'
@@ -21,7 +21,7 @@ const firstLine = (text: string): string => text.split('\n', 1)[0].trim()
 
 /** A tool call in one line: its name, and what it works on. */
 export function claudeTool(name: string, input: unknown): { tool: string; detail: string } {
-  const given = object(input)
+  const given = asObject(input)
   const found =
     textOf(given.command) ??
     textOf(given.file_path) ??
@@ -34,7 +34,7 @@ export function claudeTool(name: string, input: unknown): { tool: string; detail
 
 /** What a tool call asks permission for: the tool, its whole command and its file. */
 export function claudeAsk(name: string, input: unknown): PermissionAsk {
-  const given = object(input)
+  const given = asObject(input)
   const command = textOf(given.command)
   const path = textOf(given.file_path) ?? textOf(given.notebook_path)
   return {
@@ -46,11 +46,11 @@ export function claudeAsk(name: string, input: unknown): PermissionAsk {
 
 /** What one message of Claude Code says of the agent's work. */
 export function claudeActivity(message: unknown): Activity[] {
-  const { type, message: inner } = object(message)
+  const { type, message: inner } = asObject(message)
   if (type !== 'assistant' && type !== 'user') return []
-  const content = object(inner).content
+  const content = asObject(inner).content
   const activity: Activity[] = []
-  for (const block of Array.isArray(content) ? content.map(object) : []) {
+  for (const block of Array.isArray(content) ? content.map(asObject) : []) {
     const words = textOf(block.text)
     if (block.type === 'text' && type === 'assistant' && words !== undefined) {
       activity.push({ kind: 'text', text: words })
@@ -73,7 +73,7 @@ export function claudeActivity(message: unknown): Activity[] {
 }
 
 /** The messages for Claude Code, given one by one as the user would type them. */
-function inbox(): {
+function messageQueue(): {
   messages: AsyncIterable<SDKUserMessage>
   put: (text: string) => void
   end: () => void
@@ -172,7 +172,7 @@ export function openClaude(
   cwd: string,
   { query = sdkQuery, keep = true, listen = {}, resume, fence, tools, given = [] }: ClaudeWays = {}
 ): AgentRoad {
-  const input = inbox()
+  const input = messageQueue()
   /** The id of the conversation, as Claude Code last told it. */
   let sessionId: string | undefined
   /** What was chosen for the agent, as Claude Code has it now. */
@@ -213,14 +213,14 @@ export function openClaude(
   const answers = session[Symbol.asyncIterator]()
 
   return {
-    async send(text) {
+    async sendMessage(text) {
       input.put(text)
       // What the agent writes and the tools it calls on the way, until the end of the turn.
       for (;;) {
         const { done, value } = await answers.next()
         if (done) throw new Error('Claude Code ended before it answered.')
         // Every message names the conversation it is part of.
-        const id = textOf(object(value).session_id)
+        const id = textOf(asObject(value).session_id)
         if (id !== undefined && id !== sessionId) {
           sessionId = id
           listen.session?.(id)
@@ -237,8 +237,8 @@ export function openClaude(
         )
       }
     },
-    stop: () => session.interrupt().then(() => undefined),
-    async configure(change) {
+    stopTurn: () => session.interrupt().then(() => undefined),
+    async changeSetting(change) {
       // An empty field goes back to what Claude Code would choose itself.
       if (change.model !== now.model) await session.setModel(change.model || undefined)
       if (change.mode !== now.mode) {
@@ -249,7 +249,7 @@ export function openClaude(
       }
       now = { ...change }
     },
-    close() {
+    closeCli() {
       input.end()
       session.close()
     }

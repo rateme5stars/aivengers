@@ -20,7 +20,7 @@ export interface AgentTools {
 export interface ToolsEndpoint {
   name: string
   url: string
-  close: () => void
+  closeEndpoint: () => void
 }
 
 const RULES: Tool = {
@@ -48,28 +48,28 @@ export class AppTools {
   private listening?: Promise<number>
 
   /** The address of the tools for one agent, while it lasts. */
-  async endpoint(tools: AgentTools): Promise<ToolsEndpoint> {
-    const port = await this.listen()
+  async openEndpoint(tools: AgentTools): Promise<ToolsEndpoint> {
+    const port = await this.startServer()
     const secret = randomBytes(24).toString('hex')
     this.agents.set(secret, tools)
     return {
       name: RULES_TOOL.server,
       url: `http://127.0.0.1:${port}/mcp/${secret}`,
-      close: () => this.agents.delete(secret)
+      closeEndpoint: () => this.agents.delete(secret)
     }
   }
 
   /** Stops the server: no address answers any more. */
-  close(): void {
+  closeServer(): void {
     this.http?.close()
     this.http = undefined
     this.listening = undefined
     this.agents.clear()
   }
 
-  private listen(): Promise<number> {
+  private startServer(): Promise<number> {
     this.listening ??= new Promise((done, fail) => {
-      const http = createServer((request, response) => void this.answer(request, response))
+      const http = createServer((request, response) => void this.answerRequest(request, response))
       http.once('error', fail)
       http.listen(0, '127.0.0.1', () => done((http.address() as AddressInfo).port))
       // The app does not stay open for it.
@@ -80,7 +80,7 @@ export class AppTools {
   }
 
   /** One request: a server of its own answers it, and nothing is kept between requests. */
-  private async answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  private async answerRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const secret = /^\/mcp\/([0-9a-f]+)$/.exec(request.url ?? '')?.[1]
     const tools = secret === undefined ? undefined : this.agents.get(secret)
     if (tools === undefined) {

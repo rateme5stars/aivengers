@@ -10,14 +10,14 @@ import type { Located } from '../agents'
 import { flagValues } from '../help-values'
 import { readHelp } from '../run'
 import {
-  collect,
+  collectCatalogParts,
   isoTime,
-  list,
-  modesOf,
-  number,
-  object,
-  percent,
-  text,
+  asList,
+  modesFromFlag,
+  asNumber,
+  asObject,
+  clampPercent,
+  asText,
   type Catalog
 } from './collect'
 
@@ -40,7 +40,7 @@ export function claudeModels(models: ModelInfo[]): ModelOption[] {
     .map((model) => ({
       id: model.value,
       label: model.displayName,
-      ...(text(model.description) ? { description: model.description } : {}),
+      ...(asText(model.description) ? { description: model.description } : {}),
       efforts: [...(model.supportedEffortLevels ?? [])],
       ...(model === (named ?? alias) ? { isDefault: true } : {})
     }))
@@ -48,25 +48,25 @@ export function claudeModels(models: ModelInfo[]): ModelOption[] {
 
 /** Reads the usage Claude Code reports: each limit of the plan, by how much is used. */
 export function claudeUsage(answer: unknown): Usage {
-  const usage = object(answer)
+  const usage = asObject(answer)
   if (usage.rate_limits_available === false) {
     throw new Error('Claude Code reports no plan limits for this account.')
   }
   const windows: UsageWindow[] = []
-  for (const item of list(object(usage.rate_limits).limits)) {
-    const limit = object(item)
-    const used = number(limit.percent_precise) ?? number(limit.percent)
-    const group = text(limit.group) ?? text(limit.kind)
+  for (const item of asList(asObject(usage.rate_limits).limits)) {
+    const limit = asObject(item)
+    const used = asNumber(limit.percent_precise) ?? asNumber(limit.percent)
+    const group = asText(limit.group) ?? asText(limit.kind)
     if (used === undefined || group === undefined) continue
-    const model = text(object(object(limit.scope).model).display_name)
+    const model = asText(asObject(asObject(limit.scope).model).display_name)
     const resetsAt = isoTime(limit.resets_at)
     windows.push({
       label: model ? `${group} · ${model}` : group,
-      usedPercent: percent(used),
+      usedPercent: clampPercent(used),
       ...(resetsAt ? { resetsAt } : {})
     })
   }
-  const plan = text(usage.subscription_type)
+  const plan = asText(usage.subscription_type)
   return { ...(plan ? { plan } : {}), windows }
 }
 
@@ -95,10 +95,10 @@ async function withClaude<T>(located: Located, read: (session: Query) => Promise
 export async function readClaude(located: Located): Promise<Catalog> {
   return withClaude(located, async (session) => {
     const init = session.initializationResult()
-    return collect({
+    return collectCatalogParts({
       models: init.then((answer) => claudeModels(answer.models)),
       modes: readHelp(located).then((help) =>
-        modesOf(flagValues(help, '--permission-mode'), '--permission-mode')
+        modesFromFlag(flagValues(help, '--permission-mode'), '--permission-mode')
       ),
       usage: (async () => {
         const usage = session.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET

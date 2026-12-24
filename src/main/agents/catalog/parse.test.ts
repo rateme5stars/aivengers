@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import { agyModels, agyUsage } from './agy'
 import { claudeModels, claudeUsage } from './claude'
-import { codexConfigured, codexModels, codexModes, codexUsage, duration } from './codex'
-import { collect } from './collect'
+import { codexConfigured, codexModels, codexModes, codexUsage, windowName } from './codex'
+import { collectCatalogParts } from './collect'
 import { grokModels, grokUsage } from './grok'
 
 // Each CLI's answer, in the form it gave on a real computer, cut short.
@@ -265,7 +265,7 @@ describe('Codex', () => {
   })
 
   it('names a window by its length', () => {
-    expect([duration(300), duration(10080), duration(2880), duration(1)]).toEqual([
+    expect([windowName(300), windowName(10080), windowName(2880), windowName(1)]).toEqual([
       '5 hours',
       'Week',
       '2 days',
@@ -364,7 +364,7 @@ describe('Grok', () => {
 
 describe('collect', () => {
   it('keeps the parts that were read, and gives the reason of the one that failed', async () => {
-    const catalog = await collect({
+    const catalog = await collectCatalogParts({
       models: Promise.resolve([{ id: 'a', label: 'A', efforts: [] }]),
       modes: Promise.reject(new Error('no help')),
       usage: Promise.resolve({ windows: [{ label: '5h', usedPercent: 1 }] })

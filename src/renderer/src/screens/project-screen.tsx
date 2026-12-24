@@ -139,34 +139,38 @@ export function ProjectScreen({
   }, [project.path])
 
   /** Shows why something done with a session failed. */
-  function fail(what: string, reasons: string[]): void {
+  function showFailure(what: string, reasons: string[]): void {
     setFailed(what)
     setProblems(reasons)
   }
 
-  function open(session: string): void {
+  function openSession(session: string): void {
     setBusy(true)
     window.api
       .openSession(session)
       .then((opened) => onStart(opened, {}))
-      .catch((error: unknown) => fail('The session could not open', [errorText(error)]))
+      .catch((error: unknown) => showFailure('The session could not open', [errorText(error)]))
       .finally(() => setBusy(false))
   }
 
-  function rename(session: string, title: string): void {
+  function renameSession(session: string, title: string): void {
     window.api
       .renameSession(session, title)
       .then((info) => setSessions((list) => list?.map((one) => (one.id === info.id ? info : one))))
-      .catch((error: unknown) => fail('The session could not be renamed', [errorText(error)]))
+      .catch((error: unknown) =>
+        showFailure('The session could not be renamed', [errorText(error)])
+      )
   }
 
-  function remove(session: string): void {
+  function deleteSession(session: string): void {
     setBusy(true)
     setDeleting(session)
     window.api
       .deleteSession(session)
       .then(() => setSessions((list) => list?.filter((one) => one.id !== session)))
-      .catch((error: unknown) => fail('The session could not be deleted', [errorText(error)]))
+      .catch((error: unknown) =>
+        showFailure('The session could not be deleted', [errorText(error)])
+      )
       .finally(() => {
         setBusy(false)
         setDeleting(undefined)
@@ -186,7 +190,7 @@ export function ProjectScreen({
             : undefined
   const ready = missing === undefined
 
-  function start(event: React.FormEvent): void {
+  function startSession(event: React.FormEvent): void {
     event.preventDefault()
     if (!ready || busy) return
     setBusy(true)
@@ -207,14 +211,14 @@ export function ProjectScreen({
       })
       .then((result) =>
         'problems' in result
-          ? fail('The session could not start', result.problems)
+          ? showFailure('The session could not start', result.problems)
           : onStart(
               result.session,
               Object.fromEntries(agents.map((agent) => [agent.brand, agent.catalog]))
             )
       )
       // Whatever goes wrong comes back in the same dialog.
-      .catch((error: unknown) => fail('The session could not start', [errorText(error)]))
+      .catch((error: unknown) => showFailure('The session could not start', [errorText(error)]))
       .finally(() => setBusy(false))
   }
 
@@ -223,18 +227,18 @@ export function ProjectScreen({
     setBusy(true)
     window.api
       .projectContents(project.path)
-      .then((names) => (names.length === 0 ? openForm() : setFound(names)))
-      .catch((error: unknown) => fail('The folder could not be read', [errorText(error)]))
+      .then((names) => (names.length === 0 ? openSessionForm() : setFound(names)))
+      .catch((error: unknown) => showFailure('The folder could not be read', [errorText(error)]))
       .finally(() => setBusy(false))
   }
 
-  function empty(): void {
+  function emptyProjectFolder(): void {
     setFound(null)
     setBusy(true)
     window.api
       .emptyProject(project.path)
-      .then(openForm)
-      .catch((error: unknown) => fail('The folder could not be emptied', [errorText(error)]))
+      .then(openSessionForm)
+      .catch((error: unknown) => showFailure('The folder could not be emptied', [errorText(error)]))
       .finally(() => {
         // The files on the left are read again: some may be gone all the same.
         setEmptied((times) => times + 1)
@@ -242,7 +246,7 @@ export function ProjectScreen({
       })
   }
 
-  function openForm(): void {
+  function openSessionForm(): void {
     // The cards look for the CLIs again, and the user adds the agents anew.
     setAgents([])
     setSetting(true)
@@ -294,9 +298,9 @@ export function ProjectScreen({
                   sessions={sessions ?? []}
                   busy={busy}
                   deleting={deleting}
-                  onOpen={open}
-                  onRename={rename}
-                  onDelete={remove}
+                  onOpen={openSession}
+                  onRename={renameSession}
+                  onDelete={deleteSession}
                 />
               </div>
               <div className="shrink-0">
@@ -308,7 +312,12 @@ export function ProjectScreen({
       )}
 
       {/* The form stays while the user chooses again, so that nothing typed is lost. */}
-      <form id={`${id}-form`} className="flex flex-col gap-6" hidden={!setting} onSubmit={start}>
+      <form
+        id={`${id}-form`}
+        className="flex flex-col gap-6"
+        hidden={!setting}
+        onSubmit={startSession}
+      >
         <Card>
           <CardHeader>
             <CardTitle>Idea</CardTitle>
@@ -354,7 +363,7 @@ export function ProjectScreen({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep it</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={empty}>
+            <AlertDialogAction variant="destructive" onClick={emptyProjectFolder}>
               Move all to Trash
             </AlertDialogAction>
           </AlertDialogFooter>

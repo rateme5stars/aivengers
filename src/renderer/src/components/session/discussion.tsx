@@ -12,7 +12,7 @@ export interface Message {
 }
 
 /** The time of a message, in hours and minutes. */
-const clock = (time: string): string =>
+const clockTime = (time: string): string =>
   new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
 /** The conversation every participant shares. */
@@ -30,7 +30,7 @@ export function Discussion({ messages }: { messages: Message[] }): React.JSX.Ele
               <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span className="font-semibold text-(--who)">You</span>
                 <span>#{message.seq}</span>
-                <time dateTime={message.time}>{clock(message.time)}</time>
+                <time dateTime={message.time}>{clockTime(message.time)}</time>
               </div>
               <p className="break-words whitespace-pre-wrap">{message.body}</p>
               {message.files !== undefined && message.files.length > 0 && (

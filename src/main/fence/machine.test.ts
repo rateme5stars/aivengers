@@ -11,9 +11,9 @@ function mac(files: Record<string, string> = {}): Machine {
   return {
     platform: 'darwin',
     home: '/Users/ann',
-    real: (path) => links[path] ?? path,
+    realPath: (path) => links[path] ?? path,
     isFolder: (path) => (folders.includes(path) ? true : path.endsWith('.env') ? false : undefined),
-    read: (file) => files[file]
+    readText: (file) => files[file]
   }
 }
 
@@ -61,7 +61,7 @@ describe('the fence of an agent on this machine', () => {
   it('keeps the project read-only, and writes only in the temporary folders besides', () => {
     const machine: Machine = {
       ...mac(),
-      real: (path) => (path === '/var/folders/x/y/T/' ? '/private/var/folders/x/y/T' : path)
+      realPath: (path) => (path === '/var/folders/x/y/T/' ? '/private/var/folders/x/y/T' : path)
     }
     const fence = buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, machine)
     expect(fence.readonly).toBe(true)
@@ -92,7 +92,7 @@ describe('the fence of an agent on this machine', () => {
       '/Users/ann/shop/node_modules': [{ name: 'test.pem', dir: false }],
       '/Users/ann/shop/keys': [{ name: 'k.pem', dir: false }]
     }
-    const machine: Machine = { ...mac(), list: (folder) => tree[folder] ?? [] }
+    const machine: Machine = { ...mac(), listEntries: (folder) => tree[folder] ?? [] }
     expect(secretsIn('/Users/ann/shop', machine).sort()).toEqual([
       '/Users/ann/shop/.env',
       '/Users/ann/shop/app/server.key',

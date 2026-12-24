@@ -58,13 +58,13 @@ export function AgentCards({
   useEffect(() => {
     let live = true
     window.api
-      .agents()
+      .listAgents()
       .then((list) => {
         if (!live) return
         setClis(list)
         for (const cli of list.filter((one) => one.available)) {
           window.api
-            .catalog(cli.name)
+            .readCatalog(cli.name)
             .then((catalog) => live && setCatalogs((all) => ({ ...all, [cli.name]: catalog })))
             .catch((error: unknown) => {
               if (live) setCatalogs((all) => ({ ...all, [cli.name]: { failed: errorText(error) } }))

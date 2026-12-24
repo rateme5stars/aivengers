@@ -23,15 +23,16 @@ export function fakeRpc(answer: (method: string, params: unknown) => unknown): R
   return {
     calls,
     notes,
-    async request(method, params) {
+    async sendRequest(method, params) {
       calls.push([method, params])
       return answer(method, params)
     },
-    notify: (method, params) => notes.push(params === undefined ? [method] : [method, params]),
+    sendNotification: (method, params) =>
+      notes.push(params === undefined ? [method] : [method, params]),
     onNotification: (listener) => (notified = listener),
     onRequest: (answer) => (answering = answer),
-    onEnd: (listener) => endings.push(listener),
-    close: () => (closed = true),
+    onConnectionEnd: (listener) => endings.push(listener),
+    closeConnection: () => (closed = true),
     tell: (method, params = {}) => notified(method, params),
     ask: async (method, params) => answering(method, params),
     end: (error) => endings.forEach((listener) => listener(error)),

@@ -1,7 +1,7 @@
 import { deleteSession } from '@anthropic-ai/claude-agent-sdk'
 import { locateAgents, type Located } from '../agents/agents'
 import { JsonLines, type Rpc } from '../agents/json-lines'
-import { run } from '../agents/run'
+import { runCli } from '../agents/run'
 
 // Deletes a conversation from the history an agent's CLI keeps, by the id
 // the CLI gave it. Each CLI has its own way; this cannot be undone.
@@ -18,7 +18,8 @@ export function isConversationId(id: string): boolean {
 /** A conversation that is already gone is what was asked for. */
 const GONE = /not found|no rollout found|no such|does not exist/i
 
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
 
 /** Deletes a conversation of Claude Code, with the function of its SDK. */
 export async function forgetClaude(
@@ -29,7 +30,7 @@ export async function forgetClaude(
   try {
     await remove(id, { dir })
   } catch (error) {
-    if (!GONE.test(reason(error))) throw error
+    if (!GONE.test(errorMessage(error))) throw error
   }
 }
 
@@ -37,13 +38,13 @@ export async function forgetClaude(
 export async function forgetAgy(
   located: Located,
   id: string,
-  runCli: (located: Located, args: string[]) => Promise<string> = run
+  runCommand: (located: Located, args: string[]) => Promise<string> = runCli
 ): Promise<void> {
   let output: string
   try {
-    output = await runCli(located, ['conversations', 'clean', '--yes', id])
+    output = await runCommand(located, ['conversations', 'clean', '--yes', id])
   } catch (error) {
-    if (GONE.test(reason(error))) return
+    if (GONE.test(errorMessage(error))) return
     throw error
   }
   if (GONE.test(output)) return
@@ -56,13 +57,13 @@ export async function forgetAgy(
 export async function forgetGrok(
   located: Located,
   id: string,
-  runCli: (located: Located, args: string[]) => Promise<string> = run
+  runCommand: (located: Located, args: string[]) => Promise<string> = runCli
 ): Promise<void> {
   let output: string
   try {
-    output = await runCli(located, ['sessions', 'delete', id])
+    output = await runCommand(located, ['sessions', 'delete', id])
   } catch (error) {
-    if (GONE.test(reason(error))) return
+    if (GONE.test(errorMessage(error))) return
     throw error
   }
   if (GONE.test(output)) return
@@ -79,13 +80,13 @@ export async function forgetCodex(
 ): Promise<void> {
   const server = connect(located)
   try {
-    await server.request('initialize', { clientInfo: { name: 'aivengers', version: '1' } })
-    server.notify('initialized')
-    await server.request('thread/delete', { threadId: id })
+    await server.sendRequest('initialize', { clientInfo: { name: 'aivengers', version: '1' } })
+    server.sendNotification('initialized')
+    await server.sendRequest('thread/delete', { threadId: id })
   } catch (error) {
-    if (!GONE.test(reason(error))) throw error
+    if (!GONE.test(errorMessage(error))) throw error
   } finally {
-    server.close()
+    server.closeConnection()
   }
 }
 
@@ -93,7 +94,7 @@ export async function forgetCodex(
  * Deletes the conversation of one agent in its CLI. The project folder is
  * where Claude Code keeps it.
  */
-export async function forget(
+export async function forgetConversation(
   brand: string,
   id: string,
   project: string,

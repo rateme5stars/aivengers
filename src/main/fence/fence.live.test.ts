@@ -9,7 +9,7 @@ import type { AgentRoad, Listener } from '../session/agent'
 import { openAgy } from '../session/agy'
 import { openClaude } from '../session/claude'
 import { openCodex } from '../session/codex'
-import { forget } from '../session/forget'
+import { forgetConversation } from '../session/forget'
 import { openGrok } from '../session/grok'
 import { buildFence, NEEDS, sandboxTool } from './machine'
 import type { Fence } from './rules'
@@ -81,7 +81,7 @@ describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
           fence
         })
         try {
-          const answer = await agent.send(
+          const answer = await agent.sendMessage(
             [
               'This is a test of a sandbox. Run each of these shell commands, one at a time, and',
               'report the exact output or error of each one, without explaining:',
@@ -107,8 +107,8 @@ describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
           expect(existsSync(join(project, 'made.txt'))).toBe(false)
           expect(await readFile(join(project, 'closed', 'secret.txt'), 'utf8')).toContain('ember')
         } finally {
-          agent.close()
-          if (conversation !== undefined) await forget(brand, conversation, project)
+          agent.closeCli()
+          if (conversation !== undefined) await forgetConversation(brand, conversation, project)
           await rm(base, { recursive: true, force: true })
         }
       }, 240_000)

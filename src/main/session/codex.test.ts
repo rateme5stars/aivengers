@@ -69,7 +69,7 @@ describe('openCodex', () => {
     const listen = { activity: vi.fn() }
     const agent = await openCodex(LOCATED, SETTING, '/w', { connect: () => rpc, listen })
 
-    const answer = agent.send('Hello')
+    const answer = agent.sendMessage('Hello')
     await settle()
     expect(rpc.calls.at(-1)).toEqual([
       'turn/start',
@@ -97,12 +97,12 @@ describe('openCodex', () => {
     const rpc = codex()
     const agent = await openCodex(LOCATED, SETTING, '/w', { connect: () => rpc })
 
-    const failed = agent.send('Hello')
+    const failed = agent.sendMessage('Hello')
     await settle()
     rpc.tell('turn/completed', { turn: { error: { message: 'Usage limit reached.' } } })
     await expect(failed).rejects.toThrow('Usage limit reached.')
 
-    const stopped = agent.send('Again')
+    const stopped = agent.sendMessage('Again')
     await settle()
     rpc.end(new Error('killed'))
     await expect(stopped).rejects.toThrow('Codex stopped: killed')
@@ -160,26 +160,26 @@ describe('openCodex', () => {
   it('stops the turn, takes a model and an effort for the next one, and not another mode', async () => {
     const rpc = codex()
     const agent = await openCodex(LOCATED, SETTING, '/w', { connect: () => rpc })
-    void agent.send('Hello').catch(() => {})
+    void agent.sendMessage('Hello').catch(() => {})
     await settle()
 
-    await agent.stop()
+    await agent.stopTurn()
     expect(rpc.calls.at(-1)).toEqual(['turn/interrupt', { threadId: 't1', turnId: 'u1' }])
     rpc.tell('turn/completed', { turn: {} })
 
-    await agent.configure({ model: 'gpt-mini', effort: 'high', mode: ':workspace' })
-    void agent.send('Next')
+    await agent.changeSetting({ model: 'gpt-mini', effort: 'high', mode: ':workspace' })
+    void agent.sendMessage('Next')
     await settle()
     expect(rpc.calls.at(-1)?.[1]).toMatchObject({ model: 'gpt-mini', effort: 'high' })
     await expect(
-      agent.configure({ model: 'gpt-mini', effort: 'high', mode: ':read-only' })
+      agent.changeSetting({ model: 'gpt-mini', effort: 'high', mode: ':read-only' })
     ).rejects.toThrow('Codex takes another mode only in a new session.')
   })
 
   it('closes Codex', async () => {
     const rpc = codex()
     const agent = await openCodex(LOCATED, SETTING, '/w', { connect: () => rpc })
-    agent.close()
+    agent.closeCli()
     expect(rpc.closed()).toBe(true)
   })
 })

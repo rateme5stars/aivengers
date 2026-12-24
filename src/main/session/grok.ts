@@ -1,6 +1,6 @@
 import type { AgentSetting } from '../../shared/api'
 import type { Located } from '../agents/agents'
-import { list, object, text } from '../agents/catalog/collect'
+import { asList, asObject, asText } from '../agents/catalog/collect'
 import { JsonLines, type Rpc } from '../agents/json-lines'
 import type { Fence } from '../fence/rules'
 import type { AgentRoad } from './agent'
@@ -12,29 +12,32 @@ import { openAcp, type AcpCli, type AcpWays } from './acp'
 // Its model and effort change in the conversation, as options of it.
 
 /** The option of the conversation in this category, as Grok listed it. */
-function option(opened: Record<string, unknown>, category: string): Record<string, unknown> {
+function conversationOption(
+  opened: Record<string, unknown>,
+  category: string
+): Record<string, unknown> {
   return (
-    list(opened.configOptions)
-      .map(object)
+    asList(opened.configOptions)
+      .map(asObject)
       .find((one) => one.category === category) ?? {}
   )
 }
 
 const GROK: AcpCli = {
   title: 'Grok',
-  async apply({ rpc, id, opened }, change, before) {
+  async applySetting({ rpc, id, opened }, change, before) {
     if (before !== undefined && change.mode !== before.mode) {
       throw new Error('Grok takes another mode only in a new session.')
     }
-    const model = text(object(opened.models).currentModelId) ?? ''
+    const model = asText(asObject(opened.models).currentModelId) ?? ''
     if (change.model !== '' && change.model !== (before?.model ?? model)) {
-      await rpc.request('session/set_model', { sessionId: id, modelId: change.model })
+      await rpc.sendRequest('session/set_model', { sessionId: id, modelId: change.model })
     }
-    const effort = option(opened, 'thought_level')
-    if (change.effort !== '' && change.effort !== (before?.effort ?? text(effort.currentValue))) {
-      const configId = text(effort.id)
+    const effort = conversationOption(opened, 'thought_level')
+    if (change.effort !== '' && change.effort !== (before?.effort ?? asText(effort.currentValue))) {
+      const configId = asText(effort.id)
       if (configId === undefined) throw new Error('Grok offers no effort in this conversation.')
-      await rpc.request('session/set_config_option', {
+      await rpc.sendRequest('session/set_config_option', {
         sessionId: id,
         configId,
         value: change.effort

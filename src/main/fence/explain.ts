@@ -2,7 +2,7 @@
 // first message, and the rules its tool gives. Each is made from the fence
 // itself, so that what the agent is told is what the system does.
 import { basename, posix } from 'path'
-import { isSecret, within, type Fence } from './rules'
+import { isSecret, isInside, type Fence } from './rules'
 
 /** What the fence lets an agent do with a path, and why. */
 export interface PathRule {
@@ -18,15 +18,19 @@ const REFUSED =
   'What the sandbox refuses fails with "Operation not permitted", "Permission denied" or "Read-only file system": there is no way around it, so do not spend your turns on it.'
 
 /** Whether the path is closed, and the words for why. */
-function closedBy(fence: Fence, path: string, platform: NodeJS.Platform): string | undefined {
+function whyPathIsClosed(
+  fence: Fence,
+  path: string,
+  platform: NodeJS.Platform
+): string | undefined {
   for (const one of fence.closed) {
-    if (!(one.dir ? within(one.path, path) : one.path === path)) continue
+    if (!(one.dir ? isInside(one.path, path) : one.path === path)) continue
     return !one.dir && isSecret(basename(one.path))
       ? 'it holds secrets by its name'
       : 'the user closed it'
   }
   // On macOS a file that holds secrets by its name is closed the day it is made too.
-  if (platform === 'darwin' && within(fence.project, path) && isSecret(basename(path))) {
+  if (platform === 'darwin' && isInside(fence.project, path) && isSecret(basename(path))) {
     return 'it holds secrets by its name'
   }
   return undefined
@@ -42,9 +46,9 @@ export function pathRule(
   platform: NodeJS.Platform = process.platform
 ): PathRule {
   const path = posix.resolve(fence.project, given)
-  const closed = closedBy(fence, path, platform)
+  const closed = whyPathIsClosed(fence, path, platform)
   if (closed !== undefined) return { read: false, write: false, why: `Closed: ${closed}.` }
-  if (within(fence.project, path)) {
+  if (isInside(fence.project, path)) {
     return fence.readonly
       ? {
           read: true,
@@ -55,7 +59,7 @@ export function pathRule(
   }
   // The deepest opening decides: a CLI's programs are only read, in the folder it writes.
   const open = fence.open
-    .filter((one) => (one.prefix ? path.startsWith(one.path) : within(one.path, path)))
+    .filter((one) => (one.prefix ? path.startsWith(one.path) : isInside(one.path, path)))
     .sort((a, b) => b.path.length - a.path.length)[0]
   if (open?.given) {
     return { read: true, write: false, why: 'Files the user gave you: they are read, not changed.' }
@@ -65,17 +69,17 @@ export function pathRule(
       ? { read: true, write: true, why: 'Opened for your CLI: its own files.' }
       : { read: true, write: false, why: 'Opened for your CLI to read: it needs it.' }
   }
-  if (fence.temp.some((one) => within(one, path))) {
+  if (fence.temp.some((one) => isInside(one, path))) {
     return { read: true, write: true, why: 'A temporary folder.' }
   }
-  if (fence.roots.some((one) => within(one, path))) {
+  if (fence.roots.some((one) => isInside(one, path))) {
     return {
       read: false,
       write: false,
       why: 'Closed: the personal folders of the machine are, except what your CLI needs.'
     }
   }
-  if (within('/dev', path)) return { read: true, write: true, why: 'A device.' }
+  if (isInside('/dev', path)) return { read: true, write: true, why: 'A device.' }
   return { read: true, write: false, why: 'The system: it is read, not written.' }
 }
 

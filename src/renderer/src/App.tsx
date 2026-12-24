@@ -23,7 +23,7 @@ interface Tab {
   open: { session: Session; catalogs: Record<string, AgentCatalog> } | null
 }
 
-const blank = (): Tab => ({ key: crypto.randomUUID(), project: null, open: null })
+const newBlankTab = (): Tab => ({ key: crypto.randomUUID(), project: null, open: null })
 
 /** Whether the agents of a running session work, and whether one asks permission. */
 interface Busy {
@@ -32,7 +32,7 @@ interface Busy {
 }
 
 /** What the agents of each running session do, by the session's id, for the tabs behind. */
-function useBusy(): Record<string, Busy> {
+function useSessionActivity(): Record<string, Busy> {
   const [busy, setBusy] = useState<Record<string, Busy>>({})
   useEffect(
     () =>
@@ -53,21 +53,21 @@ function useBusy(): Record<string, Busy> {
 }
 
 function App(): React.JSX.Element {
-  const [tabs, setTabs] = useState<Tab[]>(() => [blank()])
+  const [tabs, setTabs] = useState<Tab[]>(() => [newBlankTab()])
   const [active, setActive] = useState(() => tabs[0].key)
-  const busy = useBusy()
+  const busy = useSessionActivity()
 
   const change = (key: string, next: Partial<Tab>): void =>
     setTabs((now) => now.map((tab) => (tab.key === key ? { ...tab, ...next } : tab)))
 
-  function add(): void {
-    const tab = blank()
+  function addTab(): void {
+    const tab = newBlankTab()
     setTabs((now) => [...now, tab])
     setActive(tab.key)
   }
 
   /** Opens a project in a tab, or goes to the tab it is open in: then this tab goes. */
-  function open(key: string, project: Project): void {
+  function openProjectInTab(key: string, project: Project): void {
     const there = tabs.find((tab) => tab.key !== key && tab.project?.path === project.path)
     if (there === undefined) return change(key, { project })
     setTabs((now) => now.filter((tab) => tab.key !== key))
@@ -75,19 +75,19 @@ function App(): React.JSX.Element {
   }
 
   /** Closes a tab, and the session in it: its agents stop, and it is kept. */
-  function close(key: string): void {
+  function closeTab(key: string): void {
     const tab = tabs.find((each) => each.key === key)
     if (tab?.open) void window.api.closeSession(tab.open.session.id).catch(() => undefined)
     const index = tabs.findIndex((each) => each.key === key)
     const rest = tabs.filter((each) => each.key !== key)
     // The window always has a tab: closing the last one leaves the list of projects.
-    const left = rest.length > 0 ? rest : [blank()]
+    const left = rest.length > 0 ? rest : [newBlankTab()]
     setTabs(left)
     if (key === active) setActive(left[Math.min(index, left.length - 1)].key)
   }
 
   /** A project left the list: the other tabs it is open in go, with what runs in them. */
-  function removed(key: string, path: string): void {
+  function closeTabsOfProject(key: string, path: string): void {
     const left = tabs.filter((tab) => tab.key === key || tab.project?.path !== path)
     setTabs(left)
   }
@@ -142,7 +142,7 @@ function App(): React.JSX.Element {
                     size="icon-xs"
                     aria-label={`Close the tab ${label}`}
                     className="mr-1 text-muted-foreground"
-                    onClick={() => close(tab.key)}
+                    onClick={() => closeTab(tab.key)}
                   >
                     <X />
                   </Button>
@@ -150,7 +150,7 @@ function App(): React.JSX.Element {
               )
             })}
           </nav>
-          <Button variant="ghost" size="icon-sm" aria-label="New tab" onClick={add}>
+          <Button variant="ghost" size="icon-sm" aria-label="New tab" onClick={addTab}>
             <Plus />
           </Button>
           <div className="ml-auto shrink-0">
@@ -180,8 +180,8 @@ function App(): React.JSX.Element {
                   />
                 ) : (
                   <ProjectsScreen
-                    onOpen={(project) => open(tab.key, project)}
-                    onRemoved={(path) => removed(tab.key, path)}
+                    onOpen={(project) => openProjectInTab(tab.key, project)}
+                    onRemoved={(path) => closeTabsOfProject(tab.key, path)}
                   />
                 )}
               </div>

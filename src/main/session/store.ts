@@ -65,20 +65,20 @@ export class SessionStore {
   constructor(readonly dir: string) {}
 
   /** Keeps a session. Changes come often while agents work: they are written together. */
-  save(saved: Saved): void {
-    const id = this.idOf(saved.session.id)
+  saveSession(saved: Saved): void {
+    const id = this.checkedId(saved.session.id)
     clearTimeout(this.waiting.get(id)?.timer)
-    this.waiting.set(id, { saved, timer: setTimeout(() => this.flush(id), WAIT_MS) })
+    this.waiting.set(id, { saved, timer: setTimeout(() => this.writePending(id), WAIT_MS) })
   }
 
   /** Writes now what waits, so that nothing is lost when the session or the app closes. */
-  flush(id?: string): void {
+  writePending(id?: string): void {
     for (const key of id === undefined ? [...this.waiting.keys()] : [id]) {
       const waiting = this.waiting.get(key)
       if (waiting === undefined) continue
       clearTimeout(waiting.timer)
       this.waiting.delete(key)
-      const folder = this.folderOf(waiting.saved.session)
+      const folder = this.sessionFolderOf(waiting.saved.session)
       mkdirSync(folder, { recursive: true, mode: PRIVATE })
       // A whole file or none: a file half written would lose the session.
       const file = join(folder, FILE)
@@ -87,26 +87,26 @@ export class SessionStore {
     }
   }
 
-  async read(id: string): Promise<Saved | undefined> {
-    const key = this.idOf(id)
+  async readSession(id: string): Promise<Saved | undefined> {
+    const key = this.checkedId(id)
     const waiting = this.waiting.get(key)
     if (waiting !== undefined) return waiting.saved
-    const folder = await this.find(key)
-    return folder === undefined ? undefined : this.readIn(folder)
+    const folder = await this.findSessionFolder(key)
+    return folder === undefined ? undefined : this.readSessionIn(folder)
   }
 
   /** The kept sessions of a project, the most recent first. */
-  async list(project: string): Promise<SessionInfo[]> {
-    this.flush()
+  async listSessions(project: string): Promise<SessionInfo[]> {
+    this.writePending()
     const folder = join(this.dir, projectFolder(project))
     const infos: SessionInfo[] = []
-    for (const id of await names(folder)) {
+    for (const id of await entryNames(folder)) {
       if (!ID.test(id)) continue
       // A file that cannot be read is not shown, and the others still are.
-      const saved = await this.readIn(join(folder, id)).catch(() => undefined)
+      const saved = await this.readSessionIn(join(folder, id)).catch(() => undefined)
       // Another path may give the same folder: its sessions are not this project's.
       if (saved === undefined || saved.session.project.path !== project) continue
-      infos.push(this.infoOf(id, saved))
+      infos.push(this.sessionInfoOf(id, saved))
     }
     return infos.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
@@ -115,36 +115,36 @@ export class SessionStore {
    * Names a session, on one line and at most TITLE_MAX characters; an empty
    * name goes back to the first line of its goal. It is written at once.
    */
-  async rename(id: string, title: string): Promise<SessionInfo> {
-    const key = this.idOf(id)
-    const saved = await this.read(key)
+  async renameSession(id: string, title: string): Promise<SessionInfo> {
+    const key = this.checkedId(id)
+    const saved = await this.readSession(key)
     if (saved === undefined) throw new Error(`There is no session ${id}.`)
     const name = title.replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX)
     const session: Session = { ...saved.session, title: name }
     if (name === '') delete session.title
     const renamed = { ...saved, session }
-    this.save(renamed)
-    this.flush(key)
-    return this.infoOf(key, renamed)
+    this.saveSession(renamed)
+    this.writePending(key)
+    return this.sessionInfoOf(key, renamed)
   }
 
   /** Deletes a session with all its folder holds. */
-  async remove(id: string): Promise<void> {
-    const key = this.idOf(id)
+  async removeSession(id: string): Promise<void> {
+    const key = this.checkedId(id)
     clearTimeout(this.waiting.get(key)?.timer)
     this.waiting.delete(key)
-    const folder = await this.find(key)
+    const folder = await this.findSessionFolder(key)
     if (folder !== undefined) await removeFolder(folder)
   }
 
   /** Deletes what a session that never started left: its files, given before it was kept. */
-  async discard(session: Session): Promise<void> {
+  async discardSession(session: Session): Promise<void> {
     clearTimeout(this.waiting.get(session.id)?.timer)
     this.waiting.delete(session.id)
-    await removeFolder(this.folderOf(session))
+    await removeFolder(this.sessionFolderOf(session))
   }
 
-  private infoOf(id: string, saved: Saved): SessionInfo {
+  private sessionInfoOf(id: string, saved: Saved): SessionInfo {
     const { goal, agents, startedAt } = saved.session
     return {
       id,
@@ -156,30 +156,30 @@ export class SessionStore {
     }
   }
 
-  private idOf(id: string): string {
+  private checkedId(id: string): string {
     if (!ID.test(id)) throw new Error(`There is no session ${id}.`)
     return id
   }
 
   /** The folder of a session's files for `scope`: every agent, or one. */
-  uploadsOf(session: Session, scope: string): string {
-    return join(this.folderOf(session), 'uploads', scope)
+  uploadsFolderOf(session: Session, scope: string): string {
+    return join(this.sessionFolderOf(session), 'uploads', scope)
   }
 
-  private folderOf(session: Session): string {
-    return join(this.dir, projectFolder(session.project.path), this.idOf(session.id))
+  private sessionFolderOf(session: Session): string {
+    return join(this.dir, projectFolder(session.project.path), this.checkedId(session.id))
   }
 
   /** The folder of a session that is written, whatever its project. */
-  private async find(id: string): Promise<string | undefined> {
-    for (const project of await names(this.dir)) {
+  private async findSessionFolder(id: string): Promise<string | undefined> {
+    for (const project of await entryNames(this.dir)) {
       const folder = join(this.dir, project, id)
-      if ((await names(folder)).includes(FILE)) return folder
+      if ((await entryNames(folder)).includes(FILE)) return folder
     }
     return undefined
   }
 
-  private async readIn(folder: string): Promise<Saved | undefined> {
+  private async readSessionIn(folder: string): Promise<Saved | undefined> {
     try {
       return JSON.parse(await readFile(join(folder, FILE), 'utf8')) as Saved
     } catch (error) {
@@ -196,7 +196,7 @@ async function removeFolder(folder: string): Promise<void> {
 }
 
 /** The names in a folder; none when it is not there or is not a folder. */
-async function names(folder: string): Promise<string[]> {
+async function entryNames(folder: string): Promise<string[]> {
   try {
     return await readdir(folder)
   } catch (error) {

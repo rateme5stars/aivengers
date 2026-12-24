@@ -15,7 +15,8 @@ import { listAgents } from './agents/agents'
 import { readCatalog } from './agents/catalog/catalog'
 import { sandboxTool } from './fence/machine'
 import { emptyFolder, folderContents, listFolder, neverEmptied } from './folders'
-import { forget } from './session/forget'
+import { Orchestrator } from './orchestrator/orchestrator'
+import { forgetConversation } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
 import { startSession } from './session/start'
 import type { SessionStore } from './session/store'
@@ -23,13 +24,25 @@ import { agentFolders, copyUploads, SHARED } from './session/uploads'
 import type { RecentProjects } from './projects'
 
 /** Sends a new snapshot of the session to the window. */
-function publish(snapshot: SessionSnapshot): void {
+function publishSnapshot(snapshot: SessionSnapshot): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send(SNAPSHOT_CHANNEL, snapshot)
   }
 }
 
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
+
+/**
+ * A session that runs. `run` is the side of the CLIs: what a CLI asks the
+ * user, and the user's answer, go straight to it. `lead` is given `run`, and
+ * all that is said to an agent goes through it.
+ */
+interface Running {
+  session: Session
+  run: LiveSession
+  lead: Orchestrator
+}
 
 /** The answers of the main process to the requests of the interface. */
 export function createApi(recent: RecentProjects, store: SessionStore): Api {
@@ -37,18 +50,20 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
    * The sessions that run, by id: several at once, but one at most for each
    * project, so that two sessions never work on one folder.
    */
-  const lives = new Map<string, { session: Session; run: LiveSession }>()
-  const running = (id: string): LiveSession => {
+  const lives = new Map<string, Running>()
+  const running = (id: string): Running => {
     const live = lives.get(id)
     if (live === undefined) throw new Error('This session is not running.')
-    return live.run
+    return live
   }
 
   /** Where each agent's own files are in a session, by the name of the agent. */
   function ownFolders(session: Session): Map<string, string> {
     const names = session.agents.map((agent) => agent.name)
     const folders = agentFolders(names)
-    return new Map(names.map((name, index) => [name, store.uploadsOf(session, folders[index])]))
+    return new Map(
+      names.map((name, index) => [name, store.uploadsFolderOf(session, folders[index])])
+    )
   }
 
   /**
@@ -58,7 +73,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
   function givenTo(session: Session, name: string): string[] {
     const agent = session.agents.find((one) => one.name === name)
     return [
-      ...(session.files?.length ? [store.uploadsOf(session, SHARED)] : []),
+      ...(session.files?.length ? [store.uploadsFolderOf(session, SHARED)] : []),
       ...(agent?.files?.length ? [ownFolders(session).get(name)!] : [])
     ]
   }
@@ -67,7 +82,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
   async function copyGiven(request: StartRequest, session: Session): Promise<Session> {
     const files = request.files ?? []
     const shared =
-      files.length > 0 ? await copyUploads(files, store.uploadsOf(session, SHARED)) : []
+      files.length > 0 ? await copyUploads(files, store.uploadsFolderOf(session, SHARED)) : []
     const folders = ownFolders(session)
     const agents: Session['agents'] = []
     for (const agent of session.agents) {
@@ -85,29 +100,30 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
    * Runs a session: each change goes to the window, and is kept. The session
    * of its project that runs, if one does, ends first.
    */
-  function begin(session: Session, kept?: Record<string, AgentView>): LiveSession {
+  function begin(session: Session, kept?: Record<string, AgentView>): Running {
     for (const [id, live] of [...lives]) {
       if (id === session.id || live.session.project.path === session.project.path) end(id)
     }
     const keep = (snapshot: SessionSnapshot): void =>
-      store.save({ session, agents: snapshot.agents, updatedAt: new Date().toISOString() })
+      store.saveSession({ session, agents: snapshot.agents, updatedAt: new Date().toISOString() })
     const run = new LiveSession(
       session,
       (snapshot) => {
-        publish(snapshot)
+        publishSnapshot(snapshot)
         keep(snapshot)
       },
       // Each CLI starts inside the fence of the project, as the user ticked it then.
       // Each agent reads the files it was given.
       roadOpener(
-        () => recent.closed(session.project.path),
+        () => recent.closedPaths(session.project.path),
         (agent) => givenTo(session, agent.name)
       ),
       kept
     )
-    lives.set(session.id, { session, run })
+    const live: Running = { session, run, lead: new Orchestrator(run) }
+    lives.set(session.id, live)
     keep(run.snapshot())
-    return run
+    return live
   }
 
   /** Stops a session that runs; it stays kept, with all that happened in it. */
@@ -115,8 +131,8 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     const live = lives.get(id)
     if (live === undefined) return
     lives.delete(id)
-    live.run.close()
-    store.flush(id)
+    live.lead.closeSession()
+    store.writePending(id)
   }
   /**
    * Deletes a kept session, stopped first if it runs. The conversation of each
@@ -125,19 +141,19 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
    */
   async function drop(id: string): Promise<string[]> {
     end(id)
-    const saved = await store.read(id)
+    const saved = await store.readSession(id)
     if (saved === undefined) return []
     const problems: string[] = []
     for (const agent of saved.session.agents) {
       const conversation = saved.agents[agent.name]?.sessionId
       if (conversation === undefined) continue
       try {
-        await forget(agent.brand, conversation, saved.session.project.path)
+        await forgetConversation(agent.brand, conversation, saved.session.project.path)
       } catch (error) {
-        problems.push(`${agent.name}: ${reason(error)}`)
+        problems.push(`${agent.name}: ${errorMessage(error)}`)
       }
     }
-    if (problems.length === 0) await store.remove(id)
+    if (problems.length === 0) await store.removeSession(id)
     return problems
   }
   // The agents do not outlive the app, and nothing of a session is lost.
@@ -157,30 +173,30 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         : await dialog.showOpenDialog(options)
       const [path] = result.filePaths
       if (result.canceled || path === undefined) return null
-      return recent.add(path)
+      return recent.addProject(path)
     },
-    recentProjects: () => recent.list(),
-    reopenProject: (path) => recent.reopen(path),
-    renameProject: (path, name) => recent.rename(path, name),
+    recentProjects: () => recent.listProjects(),
+    reopenProject: (path) => recent.reopenProject(path),
+    renameProject: (path, name) => recent.renameProject(path, name),
     async removeProject(path) {
       // The sessions of the project go with it, and with them the conversations of their
       // agents. A project with a session that could not go stays, to be removed again.
       const problems: string[] = []
-      for (const kept of await store.list(path)) {
+      for (const kept of await store.listSessions(path)) {
         for (const problem of await drop(kept.id)) problems.push(`${kept.title}: ${problem}`)
       }
       if (problems.length > 0) {
         throw new Error(`The project is kept: ${problems.join(' ')}`)
       }
-      return recent.remove(path)
+      return recent.removeProject(path)
     },
     async projectContents(project) {
-      if (!(await recent.has(project))) throw new Error('This project is not in the list.')
+      if (!(await recent.hasProject(project))) throw new Error('This project is not in the list.')
       return folderContents(project)
     },
     async emptyProject(project) {
       // Only the folder of a project the user opened, and never one that holds more than a project.
-      if (!(await recent.has(project))) throw new Error('This project is not in the list.')
+      if (!(await recent.hasProject(project))) throw new Error('This project is not in the list.')
       if ([...lives.values()].some((live) => live.session.project.path === project)) {
         throw new Error('Close the session of the project before its folder is emptied.')
       }
@@ -197,12 +213,12 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     },
     async listFolder(project, path) {
       // Only the folders of a project the user opened.
-      if (!(await recent.has(project))) throw new Error('This project is not in the list.')
+      if (!(await recent.hasProject(project))) throw new Error('This project is not in the list.')
       return listFolder(project, path)
     },
-    closedPaths: (project) => recent.closed(project),
+    closedPaths: (project) => recent.closedPaths(project),
     async setClosedPaths(project, closed) {
-      const kept = await recent.setClosed(project, closed)
+      const kept = await recent.setClosedPaths(project, closed)
       if (kept === null) throw new Error('This project is not in the list.')
       return kept
     },
@@ -210,8 +226,8 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       enforced: sandboxTool() !== undefined,
       platform: process.platform
     }),
-    agents: () => listAgents(),
-    catalog: (name) => readCatalog(name, { name: 'aivengers', version: app.getVersion() }),
+    listAgents: () => listAgents(),
+    readCatalog: (name) => readCatalog(name, { name: 'aivengers', version: app.getVersion() }),
     async pickFiles() {
       const options: Electron.OpenDialogOptions = {
         title: 'Attach files',
@@ -224,33 +240,31 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       return result.canceled ? [] : result.filePaths
     },
     async startSession(request) {
-      const result = await startSession(request, { isOpened: (path) => recent.has(path) })
+      const result = await startSession(request, { isOpened: (path) => recent.hasProject(path) })
       if (!('session' in result)) return result
       // The session keeps its own copy of the files: the user may move or change them.
       let session: Session
       try {
         session = await copyGiven(request, result.session)
       } catch (error) {
-        await store.discard(result.session)
-        return { problems: [`The files could not be copied: ${reason(error)}`] }
+        await store.discardSession(result.session)
+        return { problems: [`The files could not be copied: ${errorMessage(error)}`] }
       }
       // No agent is told anything yet: the goal and what came with it wait for the one that leads.
       begin(session)
       return { session }
     },
-    say: async (session, agent, text) => {
-      // The message is on its way: the snapshots show the turn.
-      void running(session).agent(agent).send(text)
-    },
-    stopAgent: (session, agent) => running(session).agent(agent).stop(),
-    configureAgent: (session, agent, change) => running(session).configure(agent, change),
+    sendUserMessage: async (session, agent, text) =>
+      running(session).lead.sendUserMessage(agent, text),
+    stopAgent: (session, agent) => running(session).lead.stopAgentTurn(agent),
+    configureAgent: (session, agent, change) => running(session).run.configureAgent(agent, change),
     answerPermission: async (session, agent, id, allow) =>
-      running(session).answerPermission(agent, id, allow),
-    snapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
+      running(session).run.answerPermission(agent, id, allow),
+    sessionSnapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
     closeSession: async (session) => end(session),
-    listSessions: (project) => store.list(project),
+    listSessions: (project) => store.listSessions(project),
     async openSession(id) {
-      const saved = await store.read(id)
+      const saved = await store.readSession(id)
       if (saved === undefined) throw new Error('This session is no longer kept.')
       const folder = saved.session.project.path
       const there = await stat(folder).then(
@@ -264,7 +278,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     async renameSession(id, title) {
       // The session that runs keeps the setup it started with.
       if (lives.has(id)) throw new Error('Close the session before renaming it.')
-      return store.rename(id, title)
+      return store.renameSession(id, title)
     },
     async deleteSession(id) {
       const problems = await drop(id)

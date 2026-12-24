@@ -47,7 +47,7 @@ export function readHelp(located: Located, timeout = 30_000): Promise<string> {
  * Runs a CLI and gives what it printed. When it fails, the error carries
  * what the CLI said: its words are the clearest reason.
  */
-export function run(located: Located, args: string[], timeout = 30_000): Promise<string> {
+export function runCli(located: Located, args: string[], timeout = 30_000): Promise<string> {
   const { file, shell } = commandOf(located.file)
   return new Promise((resolve, reject) => {
     execFile(

@@ -25,18 +25,18 @@ export function flagValues(help: string, flag: string): string[] {
   if (choices) return [...choices[1].matchAll(/"([^"]+)"/g)].map((match) => match[1])
 
   const possible = /\[possible values:\s*([^\]]*)\]/.exec(text)
-  if (possible) return clean(possible[1].split(','))
+  if (possible) return singleWordValues(possible[1].split(','))
 
   const listed = own.flatMap((line) => /^\s*-\s+([^\s:]+)\s*:/.exec(line)?.[1] ?? [])
   if (listed.length > 0) return listed
 
   // A list in brackets: of the brackets that hold more than one value, the last.
   const lists = [...text.matchAll(/\(([^()]*[,|][^()]*)\)/g)].map((match) => match[1])
-  return lists.length === 0 ? [] : clean(lists[lists.length - 1].split(/[,|]/))
+  return lists.length === 0 ? [] : singleWordValues(lists[lists.length - 1].split(/[,|]/))
 }
 
 /** The values alone, each a single word. */
-function clean(values: string[]): string[] {
+function singleWordValues(values: string[]): string[] {
   const words = values.map((value) => value.trim())
   return words.every((word) => /^[\w.:-]+$/.test(word)) ? words : []
 }

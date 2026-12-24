@@ -1,9 +1,9 @@
 import { posix } from 'path'
 import type { AgentChange, PermissionAsk } from '../../shared/api'
-import { list, object, text } from '../agents/catalog/collect'
+import { asList, asObject, asText } from '../agents/catalog/collect'
 import type { Rpc } from '../agents/json-lines'
 import { RULES_TOOL } from '../fence/explain'
-import { within, type Fence } from '../fence/rules'
+import { isInside, type Fence } from '../fence/rules'
 import type { AgentRoad, AgentToolsServer, Listener } from './agent'
 
 // Antigravity and Grok are reached through the Agent Client Protocol:
@@ -13,24 +13,24 @@ import type { AgentRoad, AgentToolsServer, Listener } from './agent'
 
 /** A tool call in one line: what the tool is, and what it works on. */
 export function acpTool(call: unknown): { tool: string; detail: string } {
-  const given = object(call)
-  const input = object(given.rawInput)
-  const path = list(given.locations)
-    .map((location) => text(object(location).path))
+  const given = asObject(call)
+  const input = asObject(given.rawInput)
+  const path = asList(given.locations)
+    .map((location) => asText(asObject(location).path))
     .find((value) => value !== undefined)
-  const command = text(input.CommandLine) ?? text(input.command)
+  const command = asText(input.CommandLine) ?? asText(input.command)
   return {
-    tool: text(given.name) ?? text(given.kind) ?? 'tool',
-    detail: text(given.title) ?? path ?? (command === undefined ? '' : command.split('\n', 1)[0])
+    tool: asText(given.name) ?? asText(given.kind) ?? 'tool',
+    detail: asText(given.title) ?? path ?? (command === undefined ? '' : command.split('\n', 1)[0])
   }
 }
 
 /** What a tool call asks permission for: the tool, its whole command and its files. */
 export function acpAsk(call: unknown): PermissionAsk {
-  const given = object(call)
-  const input = object(given.rawInput)
-  const command = text(input.CommandLine) ?? text(input.command)
-  const paths = list(given.locations).flatMap((location) => text(object(location).path) ?? [])
+  const given = asObject(call)
+  const input = asObject(given.rawInput)
+  const command = asText(input.CommandLine) ?? asText(input.command)
+  const paths = asList(given.locations).flatMap((location) => asText(asObject(location).path) ?? [])
   return {
     ...acpTool(call),
     ...(command === undefined ? {} : { command }),
@@ -43,7 +43,7 @@ export function acpAsk(call: unknown): PermissionAsk {
  * `server`: Antigravity names the server and the tool, Grok joins them.
  */
 export function callsAppTool(call: unknown, server: string): boolean {
-  const input = object(object(call).rawInput)
+  const input = asObject(asObject(call).rawInput)
   const tool = RULES_TOOL.name
   return (
     (input.ServerName === server && input.ToolName === tool) ||
@@ -56,8 +56,8 @@ export function callsAppTool(call: unknown, server: string): boolean {
  * gave the agent, which it reads without asking.
  */
 export function readsGiven(call: unknown, folders: string[]): boolean {
-  const given = object(call)
-  const paths = list(given.locations).map((location) => text(object(location).path))
+  const given = asObject(call)
+  const paths = asList(given.locations).map((location) => asText(asObject(location).path))
   return (
     given.kind === 'read' &&
     paths.length > 0 &&
@@ -65,7 +65,7 @@ export function readsGiven(call: unknown, folders: string[]): boolean {
       (path) =>
         path !== undefined &&
         posix.isAbsolute(path) &&
-        folders.some((folder) => within(folder, posix.resolve(path)))
+        folders.some((folder) => isInside(folder, posix.resolve(path)))
     )
   )
 }
@@ -86,7 +86,7 @@ export interface AcpCli {
    * Tells the CLI the setting of the agent: once when the conversation
    * opens, with no `before`, then at each change.
    */
-  apply: (session: AcpSession, change: AgentChange, before?: AgentChange) => Promise<void>
+  applySetting: (session: AcpSession, change: AgentChange, before?: AgentChange) => Promise<void>
   /**
    * Whether the app says Allow to what the CLI asks now, without asking the
    * user: for a mode the app runs on behalf of the CLI.
@@ -128,7 +128,7 @@ export async function openAcp(
 
   rpc.onRequest(async (method, params) => {
     if (method !== 'session/request_permission') throw new Error('Not supported')
-    const given = object(params)
+    const given = asObject(params)
     flush()
     const asked = acpAsk(given.toolCall)
     // The app's own tools only tell, and the files the user gave are there to
@@ -144,10 +144,10 @@ export async function openAcp(
     if (allowed === false)
       listen.activity?.({ kind: 'refused', tool: asked.tool, detail: asked.detail })
     // Once, either way: the next time, the CLI asks again.
-    const option = list(given.options)
-      .map(object)
+    const option = asList(given.options)
+      .map(asObject)
       .find((one) => one.kind === (allowed ? 'allow_once' : 'reject_once'))
-    const optionId = text(option?.optionId)
+    const optionId = asText(option?.optionId)
     return {
       outcome:
         allowed === undefined || optionId === undefined
@@ -157,22 +157,22 @@ export async function openAcp(
   })
   rpc.onNotification((method, params) => {
     if (method !== 'session/update') return
-    const update = object(object(params).update)
+    const update = asObject(asObject(params).update)
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         // A piece may be only a space or a line break: it is kept, or the words around it join.
-        const piece = object(update.content).text
+        const piece = asObject(update.content).text
         if (typeof piece === 'string') words += piece
         break
       }
       case 'tool_call': {
         flush()
-        const id = text(update.toolCallId)
+        const id = asText(update.toolCallId)
         listen.activity?.({ kind: 'tool', ...acpTool(update), ...(id ? { toolId: id } : {}) })
         break
       }
       case 'tool_call_update': {
-        const id = text(update.toolCallId)
+        const id = asText(update.toolCallId)
         if (id === undefined || (update.status !== 'completed' && update.status !== 'failed')) break
         listen.activity?.({ kind: 'tool_done', toolId: id, failed: update.status === 'failed' })
         break
@@ -181,7 +181,7 @@ export async function openAcp(
   })
 
   try {
-    await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {} }, 60_000)
+    await rpc.sendRequest('initialize', { protocolVersion: 1, clientCapabilities: {} }, 60_000)
     // The app's tools, over HTTP, which the CLI says it can reach.
     const mcpServers =
       tools === undefined ? [] : [{ type: 'http', name: tools.name, url: tools.url, headers: [] }]
@@ -190,7 +190,7 @@ export async function openAcp(
     let id: string | undefined
     if (resume !== undefined) {
       try {
-        opened = await rpc.request('session/resume', { ...where, sessionId: resume }, 60_000)
+        opened = await rpc.sendRequest('session/resume', { ...where, sessionId: resume }, 60_000)
         id = resume
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
@@ -201,22 +201,22 @@ export async function openAcp(
       }
     }
     if (id === undefined) {
-      opened = await rpc.request('session/new', where, 60_000)
-      id = text(object(opened).sessionId)
+      opened = await rpc.sendRequest('session/new', where, 60_000)
+      id = asText(asObject(opened).sessionId)
     }
     if (id === undefined) throw new Error(`${cli.title} started no conversation.`)
-    const session: AcpSession = { rpc, id, opened: object(opened) }
+    const session: AcpSession = { rpc, id, opened: asObject(opened) }
     listen.session?.(id)
 
     let now: AgentChange = { model: setting.model, effort: setting.effort, mode: setting.mode }
-    await cli.apply(session, now)
+    await cli.applySetting(session, now)
 
     return {
-      async send(message) {
+      async sendMessage(message) {
         words = ''
         said = ''
-        const answer = object(
-          await rpc.request(
+        const answer = asObject(
+          await rpc.sendRequest(
             'session/prompt',
             { sessionId: id, prompt: [{ type: 'text', text: message }] },
             // A turn takes as long as the work does.
@@ -227,17 +227,17 @@ export async function openAcp(
         if (answer.stopReason === 'refusal') throw new Error(`${cli.title} refused to answer.`)
         return said
       },
-      async stop() {
-        rpc.notify('session/cancel', { sessionId: id })
+      async stopTurn() {
+        rpc.sendNotification('session/cancel', { sessionId: id })
       },
-      async configure(change) {
-        await cli.apply(session, change, now)
+      async changeSetting(change) {
+        await cli.applySetting(session, change, now)
         now = { ...change }
       },
-      close: () => rpc.close()
+      closeCli: () => rpc.closeConnection()
     }
   } catch (error) {
-    rpc.close()
+    rpc.closeConnection()
     throw error
   }
 }

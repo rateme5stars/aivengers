@@ -23,11 +23,11 @@ export interface Turn {
   finished: boolean
 }
 
-function empty(): Turn {
+function emptyTurn(): Turn {
   return { sent: [], steps: [], result: [], closing: [], finished: false }
 }
 
-function isEmpty(turn: Turn): boolean {
+function isEmptyTurn(turn: Turn): boolean {
   return turn.sent.length + turn.steps.length + turn.result.length + turn.closing.length === 0
 }
 
@@ -36,7 +36,7 @@ function isEmpty(turn: Turn): boolean {
  * before a later tool call are a step, and so is everything in a turn that
  * still runs: nobody knows yet which words are the last.
  */
-function settle(turn: Turn): Turn {
+function withResultApart(turn: Turn): Turn {
   if (!turn.finished) return turn
   const last = turn.steps.at(-1)
   if (last?.entry.kind !== 'text') return turn
@@ -46,10 +46,10 @@ function settle(turn: Turn): Turn {
 /** Splits an agent's activity into its turns. */
 export function turnsOf(activity: Activity[]): Turn[] {
   const turns: Turn[] = []
-  let turn = empty()
+  let turn = emptyTurn()
   const close = (): void => {
-    if (!isEmpty(turn)) turns.push(settle(turn))
-    turn = empty()
+    if (!isEmptyTurn(turn)) turns.push(withResultApart(turn))
+    turn = emptyTurn()
   }
   activity.forEach((entry, key) => {
     const numbered = { key, entry }

@@ -1,6 +1,6 @@
 import type { AgentChange, AgentSetting } from '../../shared/api'
 import type { Located } from '../agents/agents'
-import { list, object, text } from '../agents/catalog/collect'
+import { asList, asObject, asText } from '../agents/catalog/collect'
 import { JsonLines, type Rpc } from '../agents/json-lines'
 import type { Fence } from '../fence/rules'
 import type { AgentRoad } from './agent'
@@ -30,22 +30,22 @@ export function agyModelId(offered: Offered[], model: string, effort: string): s
 
 const AGY: AcpCli = {
   title: 'Antigravity',
-  async apply({ rpc, id, opened }, change, before) {
-    const models = object(opened.models)
-    const offered: Offered[] = list(models.availableModels).map((one) => ({
-      modelId: text(object(one).modelId) ?? '',
-      name: text(object(one).name) ?? ''
+  async applySetting({ rpc, id, opened }, change, before) {
+    const models = asObject(opened.models)
+    const offered: Offered[] = asList(models.availableModels).map((one) => ({
+      modelId: asText(asObject(one).modelId) ?? '',
+      name: asText(asObject(one).name) ?? ''
     }))
     const current =
       before === undefined
-        ? (text(models.currentModelId) ?? '')
+        ? (asText(models.currentModelId) ?? '')
         : agyModelId(offered, before.model, before.effort)
     const wanted = change.model === '' ? '' : agyModelId(offered, change.model, change.effort)
     if (wanted !== '' && wanted !== current) {
-      await rpc.request('session/set_model', { sessionId: id, modelId: wanted })
+      await rpc.sendRequest('session/set_model', { sessionId: id, modelId: wanted })
     }
     if (change.mode !== '' && change.mode !== (before?.mode ?? '')) {
-      await rpc.request('session/set_mode', { sessionId: id, modeId: change.mode })
+      await rpc.sendRequest('session/set_mode', { sessionId: id, modeId: change.mode })
     }
   }
 }
@@ -58,14 +58,14 @@ const AGY: AcpCli = {
  * asks, as its Auto mode would. The fence and the proxy still hold whatever it
  * runs.
  */
-export const autoByApp = (fenced: boolean, platform = process.platform): boolean =>
+export const appRunsAutoMode = (fenced: boolean, platform = process.platform): boolean =>
   fenced && platform === 'darwin'
 
 /** The mode Antigravity runs in when the app runs its Auto mode. */
 const ASKS_FOR_COMMANDS = 'accept-edits'
 
 /** The setting Antigravity is told when the app runs its Auto mode. */
-const forAgy = (change: AgentChange): AgentChange =>
+const settingSentToAgy = (change: AgentChange): AgentChange =>
   change.mode === 'auto' ? { ...change, mode: ASKS_FOR_COMMANDS } : change
 
 /**
@@ -99,13 +99,17 @@ export async function openAgy(
   }: AgyWays = {}
 ): Promise<AgentRoad> {
   let cli = AGY
-  if (autoByApp(fence !== undefined)) {
+  if (appRunsAutoMode(fence !== undefined)) {
     /** The mode the user chose, which Antigravity may not be told. */
     let mode = ''
     cli = {
       ...AGY,
-      async apply(session, change, before) {
-        await AGY.apply(session, forAgy(change), before && forAgy(before))
+      async applySetting(session, change, before) {
+        await AGY.applySetting(
+          session,
+          settingSentToAgy(change),
+          before && settingSentToAgy(before)
+        )
         mode = change.mode
       },
       allows: () => mode === 'auto'

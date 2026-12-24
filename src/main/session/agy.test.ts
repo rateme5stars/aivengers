@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentSetting } from '../../shared/api'
 import { acpTool } from './acp'
 import type { Fence } from '../fence/rules'
-import { agyArgs, agyModelId, autoByApp, openAgy } from './agy'
+import { agyArgs, agyModelId, appRunsAutoMode, openAgy } from './agy'
 import { fakeRpc } from './test/fake-rpc'
 
 const LOCATED = { file: '/bin/agy', env: { PATH: '/bin' } }
@@ -65,7 +65,7 @@ describe('openAgy', () => {
     const listen = { activity: vi.fn() }
     const agent = await openAgy(LOCATED, SETTING, '/w', { connect: () => rpc, listen })
 
-    const answer = agent.send('Hello')
+    const answer = agent.sendMessage('Hello')
     await settle()
     const update = (sessionUpdate: string, more: object): void =>
       rpc.tell('session/update', { sessionId: 's1', update: { sessionUpdate, ...more } })
@@ -221,16 +221,16 @@ describe('openAgy', () => {
     const rpc = agy()
     const agent = await openAgy(LOCATED, SETTING, '/w', { connect: () => rpc })
 
-    await agent.stop()
+    await agent.stopTurn()
     expect(rpc.notes).toEqual([['session/cancel', { sessionId: 's1' }]])
 
-    await agent.configure({ model: 'claude-opus-high', effort: 'high', mode: 'auto' })
+    await agent.changeSetting({ model: 'claude-opus-high', effort: 'high', mode: 'auto' })
     expect(rpc.calls.slice(-2)).toEqual([
       ['session/set_model', { sessionId: 's1', modelId: 'claude-opus-high' }],
       ['session/set_mode', { sessionId: 's1', modeId: 'auto' }]
     ])
 
-    agent.close()
+    agent.closeCli()
     expect(rpc.closed()).toBe(true)
   })
 })
@@ -253,10 +253,10 @@ describe('Antigravity inside the fence', () => {
   })
 
   it('runs the Auto mode itself inside the fence on macOS: Antigravity asks, and the app says Allow', async () => {
-    expect(autoByApp(true, 'darwin')).toBe(true)
-    expect(autoByApp(true, 'linux')).toBe(false)
-    expect(autoByApp(false, 'darwin')).toBe(false)
-    if (!autoByApp(true)) return
+    expect(appRunsAutoMode(true, 'darwin')).toBe(true)
+    expect(appRunsAutoMode(true, 'linux')).toBe(false)
+    expect(appRunsAutoMode(false, 'darwin')).toBe(false)
+    if (!appRunsAutoMode(true)) return
     const request = {
       toolCall: {
         kind: 'execute',
@@ -286,7 +286,7 @@ describe('Antigravity inside the fence', () => {
     expect(ask).not.toHaveBeenCalled()
 
     // In another mode, the user answers again.
-    await agent.configure({ ...SETTING, mode: 'plan' })
+    await agent.changeSetting({ ...SETTING, mode: 'plan' })
     expect(rpc.calls.at(-1)).toEqual(['session/set_mode', { sessionId: 's1', modeId: 'plan' }])
     expect(await rpc.ask('session/request_permission', request)).toEqual({
       outcome: { outcome: 'selected', optionId: 'no' }
@@ -294,7 +294,7 @@ describe('Antigravity inside the fence', () => {
     expect(ask).toHaveBeenCalledTimes(1)
 
     // Back to Auto: Antigravity is told accept-edits again, and the app answers.
-    await agent.configure({ ...SETTING, mode: 'auto' })
+    await agent.changeSetting({ ...SETTING, mode: 'auto' })
     expect(rpc.calls.at(-1)).toEqual([
       'session/set_mode',
       { sessionId: 's1', modeId: 'accept-edits' }
@@ -310,7 +310,7 @@ describe('Antigravity inside the fence', () => {
       fence
     })
     const before = plain.calls.length
-    await other.configure({ ...SETTING, mode: 'auto' })
+    await other.changeSetting({ ...SETTING, mode: 'auto' })
     expect(plain.calls.slice(before)).toEqual([])
     expect(await plain.ask('session/request_permission', request)).toEqual({
       outcome: { outcome: 'selected', optionId: 'yes' }

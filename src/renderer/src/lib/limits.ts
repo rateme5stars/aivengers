@@ -5,7 +5,7 @@ const HOUR = 60
 const DAY = 24 * HOUR
 
 /** How long until a time, in its two largest units: "in 2 d 3 h", "in 1 h 56 min", "in 4 min". */
-export function untilText(time: string, now = Date.now()): string | undefined {
+export function timeUntilText(time: string, now = Date.now()): string | undefined {
   const at = new Date(time).getTime()
   if (Number.isNaN(at)) return undefined
   const minutes = Math.max(0, Math.round((at - now) / 60_000))
@@ -19,12 +19,12 @@ export function untilText(time: string, now = Date.now()): string | undefined {
 }
 
 /** How much is left, as the interface writes it: whole percent, and never "0%" while some is left. */
-export function leftText(left: number): string {
+export function percentLeftText(left: number): string {
   const whole = left > 0 && left < 1 ? 1 : Math.round(left)
   return `${whole}% left`
 }
 
 /** A name as a title: its first letter in upper case. */
-export function titleOf(name: string): string {
+export function capitalized(name: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1)
 }

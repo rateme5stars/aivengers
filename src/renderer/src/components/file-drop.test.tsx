@@ -35,7 +35,7 @@ beforeEach(() => {
   // @ts-expect-error: only what the field uses
   window.api = {
     pickFiles: vi.fn().mockResolvedValue(['/Users/ann/mockup.png', '/Users/ann/spec.pdf']),
-    pathOf: (file: File) => paths.get(file) ?? ''
+    filePathOf: (file: File) => paths.get(file) ?? ''
   }
 })
 

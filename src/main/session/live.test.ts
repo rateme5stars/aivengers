@@ -6,7 +6,7 @@ import { fenceNote, pathRuleText } from '../fence/explain'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { AppTools } from '../tools/server'
-import { fenceTools, LiveSession, told, withGiven, type Opener } from './live'
+import { fenceTools, LiveSession, withFirstNote, withGivenFolders, type Opener } from './live'
 
 const SESSION: Session = {
   id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
@@ -38,13 +38,18 @@ interface Pending {
 function roads(): {
   open: Opener & ReturnType<typeof vi.fn>
   turns: Pending[]
-  road: Record<'stop' | 'close' | 'configure', ReturnType<typeof vi.fn>>
+  road: Record<'stopTurn' | 'closeCli' | 'changeSetting', ReturnType<typeof vi.fn>>
 } {
   const turns: Pending[] = []
-  const road = { stop: vi.fn(async () => {}), close: vi.fn(), configure: vi.fn(async () => {}) }
+  const road = {
+    stopTurn: vi.fn(async () => {}),
+    closeCli: vi.fn(),
+    changeSetting: vi.fn(async () => {})
+  }
   const open = vi.fn(async (_agent, _cwd, listen: Listener) => {
     const opened: AgentRoad = {
-      send: (text) => new Promise((answer, fail) => turns.push({ text, listen, answer, fail })),
+      sendMessage: (text) =>
+        new Promise((answer, fail) => turns.push({ text, listen, answer, fail })),
       ...road
     }
     return opened
@@ -85,19 +90,19 @@ describe('LiveSession', () => {
     const { open, turns } = roads()
     const { session } = live(open)
 
-    const done = session.agent('Planner').send('One')
+    const done = session.agent('Planner').sendMessage('One')
     await settle()
     turns[0].answer('Done.')
     expect(await done).toEqual({ outcome: 'done' })
 
-    const failed = session.agent('Planner').send('Two')
+    const failed = session.agent('Planner').sendMessage('Two')
     await settle()
     turns[1].fail(new Error('It broke.'))
     expect(await failed).toEqual({ outcome: 'failed', error: 'It broke.' })
 
-    const stopped = session.agent('Critic').send('Three')
+    const stopped = session.agent('Critic').sendMessage('Three')
     await settle()
-    await session.agent('Critic').stop()
+    await session.agent('Critic').stopTurn()
     turns[2].fail(new Error('error_during_execution'))
     expect(await stopped).toEqual({ outcome: 'stopped' })
   })
@@ -106,7 +111,7 @@ describe('LiveSession', () => {
     const open = vi.fn().mockRejectedValueOnce(new Error('Claude Code is not installed.'))
     const { session } = live(open)
 
-    expect(await session.agent('Planner').send('Hello')).toEqual({
+    expect(await session.agent('Planner').sendMessage('Hello')).toEqual({
       outcome: 'failed',
       error: 'Claude Code is not installed.'
     })
@@ -115,10 +120,10 @@ describe('LiveSession', () => {
   it('gives a turn that the close of the session ended', async () => {
     const { open, turns } = roads()
     const { session } = live(open)
-    const turn = session.agent('Planner').send('Hello')
+    const turn = session.agent('Planner').sendMessage('Hello')
     await settle()
 
-    session.close()
+    session.stopAllClis()
     turns[0].fail(new Error('The CLI stopped.'))
 
     expect(await turn).toEqual({
@@ -141,7 +146,7 @@ describe('LiveSession', () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
 
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     await settle()
     turns[0].listen.session('abc-123')
 
@@ -155,9 +160,9 @@ describe('LiveSession', () => {
     const change = { model: 'haiku', effort: 'low', mode: 'plan' }
 
     // Not open yet: it opens with the new setting.
-    await session.configure('Critic', change)
-    expect(road.configure).not.toHaveBeenCalled()
-    session.agent('Critic').send('Hello')
+    await session.configureAgent('Critic', change)
+    expect(road.changeSetting).not.toHaveBeenCalled()
+    session.agent('Critic').sendMessage('Hello')
     await settle()
     expect(open).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'Critic', ...change }),
@@ -167,20 +172,20 @@ describe('LiveSession', () => {
     )
 
     // Open: its CLI is told.
-    await session.configure('Critic', { ...change, effort: 'high' })
-    expect(road.configure).toHaveBeenCalledWith({ ...change, effort: 'high' })
+    await session.configureAgent('Critic', { ...change, effort: 'high' })
+    expect(road.changeSetting).toHaveBeenCalledWith({ ...change, effort: 'high' })
     expect(last().agents.Critic.setting).toEqual({ ...change, effort: 'high' })
   })
 
   it('keeps the setting when the CLI refuses the change', async () => {
     const { open, road } = roads()
     const { session } = live(open)
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     await settle()
-    road.configure.mockRejectedValueOnce(new Error('No such model.'))
+    road.changeSetting.mockRejectedValueOnce(new Error('No such model.'))
 
     await expect(
-      session.configure('Planner', { model: 'nope', effort: '', mode: '' })
+      session.configureAgent('Planner', { model: 'nope', effort: '', mode: '' })
     ).rejects.toThrow('No such model.')
     expect(session.snapshot().agents.Planner.setting.model).toBe('opus')
   })
@@ -189,7 +194,7 @@ describe('LiveSession', () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
 
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     expect(last().agents.Planner).toMatchObject({
       status: 'working',
       activity: [{ kind: 'sent', text: 'Hello' }]
@@ -224,11 +229,11 @@ describe('LiveSession', () => {
     const { open, turns } = roads()
     const { session } = live(open)
 
-    session.agent('Planner').send('One')
+    session.agent('Planner').sendMessage('One')
     await settle()
     turns[0].answer('ok')
     await settle()
-    session.agent('Planner').send('Two')
+    session.agent('Planner').sendMessage('Two')
     await settle()
 
     expect(open).toHaveBeenCalledTimes(1)
@@ -238,22 +243,22 @@ describe('LiveSession', () => {
   it('takes no message for an agent that is working', async () => {
     const { open } = roads()
     const { session } = live(open)
-    session.agent('Planner').send('One')
+    session.agent('Planner').sendMessage('One')
 
-    expect(() => session.agent('Planner').send('Two')).toThrow(
+    expect(() => session.agent('Planner').sendMessage('Two')).toThrow(
       'Planner is still working on its turn.'
     )
-    expect(() => session.agent('Nobody').send('Hi')).toThrow(
+    expect(() => session.agent('Nobody').sendMessage('Hi')).toThrow(
       'No agent of the session is called Nobody.'
     )
-    expect(() => session.agent('Critic').send('  ')).toThrow('The message is empty.')
+    expect(() => session.agent('Critic').sendMessage('  ')).toThrow('The message is empty.')
   })
 
   it('shows why a turn failed, and the agent waits again', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
 
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     await settle()
     turns[0].fail(new Error('It broke.'))
     await settle()
@@ -272,14 +277,14 @@ describe('LiveSession', () => {
     const open = vi.fn().mockRejectedValueOnce(new Error('Claude Code is not installed.'))
     const { session, last } = live(open)
 
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     await settle()
     expect(last().agents.Planner.activity).toContainEqual({
       kind: 'error',
       text: 'Claude Code is not installed.'
     })
 
-    session.agent('Planner').send('Again')
+    session.agent('Planner').sendMessage('Again')
     await settle()
     expect(open).toHaveBeenCalledTimes(2)
   })
@@ -287,11 +292,11 @@ describe('LiveSession', () => {
   it('stops a turn, and says the user stopped it', async () => {
     const { open, turns, road } = roads()
     const { session, last } = live(open)
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     await settle()
 
-    await session.agent('Planner').stop()
-    expect(road.stop).toHaveBeenCalled()
+    await session.agent('Planner').stopTurn()
+    expect(road.stopTurn).toHaveBeenCalled()
     // The CLI ends the stopped turn in its own way.
     turns[0].fail(new Error('error_during_execution'))
     await settle()
@@ -305,7 +310,7 @@ describe('LiveSession', () => {
   it('puts what an agent asks permission for to the user, and gives the CLI the answer', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     await settle()
 
     const shell = turns[0].listen.ask({ tool: 'shell', detail: 'npm test', command: 'npm test' })
@@ -330,12 +335,12 @@ describe('LiveSession', () => {
   it('takes back what was asked when the turn stops, when the CLI takes it back, and when the session closes', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
-    session.agent('Planner').send('Hello')
-    session.agent('Critic').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
+    session.agent('Critic').sendMessage('Hello')
     await settle()
 
     const stopped = turns[0].listen.ask({ tool: 'shell', detail: 'ls' })
-    await session.agent('Planner').stop()
+    await session.agent('Planner').stopTurn()
     expect(await stopped).toBeUndefined()
 
     const cli = new AbortController()
@@ -346,7 +351,7 @@ describe('LiveSession', () => {
     expect(last().agents.Critic.permissions).toBeUndefined()
 
     const closing = turns[1].listen.ask({ tool: 'shell', detail: 'ls' })
-    session.close()
+    session.stopAllClis()
     expect(await closing).toBeUndefined()
     // Nobody can answer a closed session.
     expect(await turns[1].listen.ask({ tool: 'shell', detail: 'ls' })).toBeUndefined()
@@ -379,7 +384,7 @@ describe('LiveSession', () => {
     const session = new LiveSession(SESSION, () => {}, open, kept)
 
     expect(session.snapshot().agents.Planner).toEqual({ ...kept.Planner, status: 'waiting' })
-    session.agent('Planner').send('Again')
+    session.agent('Planner').sendMessage('Again')
     await settle()
     expect(open).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'Planner', model: 'haiku' }),
@@ -392,10 +397,10 @@ describe('LiveSession', () => {
   it('ends a turn that runs when it closes, and says so', async () => {
     const { open } = roads()
     const { session, last } = live(open)
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     await settle()
 
-    session.close()
+    session.stopAllClis()
 
     expect(last().agents.Planner).toMatchObject({
       status: 'waiting',
@@ -410,14 +415,14 @@ describe('LiveSession', () => {
   it('closes the CLI of every agent it opened, and takes no more messages', async () => {
     const { open, road } = roads()
     const { session } = live(open)
-    session.agent('Planner').send('Hello')
+    session.agent('Planner').sendMessage('Hello')
     await settle()
 
-    session.close()
+    session.stopAllClis()
     await settle()
 
-    expect(road.close).toHaveBeenCalledTimes(1)
-    expect(() => session.agent('Critic').send('Hi')).toThrow('The session is closed.')
+    expect(road.closeCli).toHaveBeenCalledTimes(1)
+    expect(() => session.agent('Critic').sendMessage('Hi')).toThrow('The session is closed.')
   })
 })
 
@@ -444,35 +449,35 @@ describe('the note of the fence', () => {
   it('goes with the first message only, before the words of the user', async () => {
     const sent: string[] = []
     const road: AgentRoad = {
-      send: async (text) => {
+      sendMessage: async (text) => {
         sent.push(text)
         return ''
       },
-      stop: vi.fn(async () => {}),
-      configure: vi.fn(async () => {}),
-      close: vi.fn()
+      stopTurn: vi.fn(async () => {}),
+      changeSetting: vi.fn(async () => {}),
+      closeCli: vi.fn()
     }
-    const noted = told(road, 'A note.')
-    await noted.send('Build a shop.')
-    await noted.send('Go on.')
+    const noted = withFirstNote(road, 'A note.')
+    await noted.sendMessage('Build a shop.')
+    await noted.sendMessage('Go on.')
     expect(sent).toEqual(["A note.\n\nThe user's message:\nBuild a shop.", 'Go on.'])
-    await noted.stop()
-    noted.close()
-    expect(road.stop).toHaveBeenCalled()
-    expect(road.close).toHaveBeenCalled()
+    await noted.stopTurn()
+    noted.closeCli()
+    expect(road.stopTurn).toHaveBeenCalled()
+    expect(road.closeCli).toHaveBeenCalled()
 
     // Without a note the words go as they are; what goes with the road closes with it.
     const closing = vi.fn()
-    const plain = told(road, undefined, closing)
-    await plain.send('Build a shop.')
+    const plain = withFirstNote(road, undefined, closing)
+    await plain.sendMessage('Build a shop.')
     expect(sent.at(-1)).toBe('Build a shop.')
-    plain.close()
+    plain.closeCli()
     expect(closing).toHaveBeenCalled()
   })
 
   it('opens to read the folders of the files the user gave the agent, as the system names them', () => {
     const real = (path: string): string => path.replace('/home/ann', '/Users/ann')
-    const given = withGiven(fence, ['/home/ann/.aivengers/p/s/uploads/shared'], real)
+    const given = withGivenFolders(fence, ['/home/ann/.aivengers/p/s/uploads/shared'], real)
 
     expect(given.open).toEqual([
       { path: '/Users/ann/.aivengers/p/s/uploads/shared', write: false, given: true }
@@ -484,7 +489,7 @@ describe('the note of the fence', () => {
     expect(pathRuleText(given, '/Users/ann/.aivengers/p/s/session.json')).toContain(
       'you can neither read nor write it'
     )
-    expect(withGiven(fence, [])).toBe(fence)
+    expect(withGivenFolders(fence, [])).toBe(fence)
   })
 
   it('gives an agent inside the fence the rules of its own fence, for a path from the project too', async () => {
@@ -504,7 +509,7 @@ describe('the note of the fence', () => {
       '/Users/ann/shop/.env: you can neither read nor write it. Closed: it holds secrets by its name.'
     )
     await client.close()
-    endpoint.close()
-    tools.close()
+    endpoint.closeEndpoint()
+    tools.closeServer()
   })
 })

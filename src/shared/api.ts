@@ -249,7 +249,7 @@ export interface ApiEvents {
 /** What the bridge answers itself, without asking the main process. */
 export interface ApiLocal {
   /** Where a file dropped on the page is on this computer; empty when it is no file of it. */
-  pathOf(file: File): string
+  filePathOf(file: File): string
 }
 
 export interface Api {
@@ -290,9 +290,9 @@ export interface Api {
   /** Whether this system holds the agents to the paths closed to them. */
   fenceState(): Promise<FenceState>
   /** The agents, and whether the CLI of each one is installed on this computer. */
-  agents(): Promise<AgentRef[]>
+  listAgents(): Promise<AgentRef[]>
   /** What the CLI of an agent offers: its models, its modes and the usage of the plan. */
-  catalog(name: string): Promise<AgentCatalog>
+  readCatalog(name: string): Promise<AgentCatalog>
   /** Asks the user for files; none when the user cancels. */
   pickFiles(): Promise<string[]>
   /**
@@ -305,7 +305,7 @@ export interface Api {
    * the agent's name: it answers in a turn of its own. Returns once the
    * message is on its way; the snapshots show the turn.
    */
-  say(session: string, agent: string, text: string): Promise<void>
+  sendUserMessage(session: string, agent: string, text: string): Promise<void>
   /** Stops the turn an agent of a running session is in. */
   stopAgent(session: string, agent: string): Promise<void>
   /** Changes the model, effort or mode of an agent; its next turn runs with them. */
@@ -313,7 +313,7 @@ export interface Api {
   /** Allows or refuses what an agent asks permission for, by the id of its request. */
   answerPermission(session: string, agent: string, id: string, allow: boolean): Promise<void>
   /** A running session as it is now; null when it does not run. */
-  snapshot(session: string): Promise<SessionSnapshot | null>
+  sessionSnapshot(session: string): Promise<SessionSnapshot | null>
   /** Ends a running session: the CLI of every agent stops. The session is kept. */
   closeSession(session: string): Promise<void>
   /** The kept sessions of a project, the most recent first. */
@@ -346,15 +346,15 @@ const METHODS: Record<keyof Api, true> = {
   closedPaths: true,
   setClosedPaths: true,
   fenceState: true,
-  agents: true,
-  catalog: true,
+  listAgents: true,
+  readCatalog: true,
   pickFiles: true,
   startSession: true,
-  say: true,
+  sendUserMessage: true,
   stopAgent: true,
   configureAgent: true,
   answerPermission: true,
-  snapshot: true,
+  sessionSnapshot: true,
   closeSession: true,
   listSessions: true,
   openSession: true,

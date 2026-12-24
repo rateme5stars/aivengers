@@ -2,16 +2,16 @@ import type { ModelOption, Usage } from '../../../shared/api'
 import type { Located } from '../agents'
 import { flagValues } from '../help-values'
 import { JsonLines } from '../json-lines'
-import { readHelp, run } from '../run'
+import { readHelp, runCli } from '../run'
 import {
-  collect,
+  collectCatalogParts,
   isoTime,
-  list,
-  modesOf,
-  number,
-  object,
-  percent,
-  text,
+  asList,
+  modesFromFlag,
+  asNumber,
+  asObject,
+  clampPercent,
+  asText,
   type Catalog
 } from './collect'
 
@@ -27,9 +27,9 @@ import {
  */
 export function grokModels(listing: string, initialize?: unknown): ModelOption[] {
   const told = new Map(
-    list(object(object(object(initialize)._meta).modelState).availableModels)
-      .map(object)
-      .flatMap((model) => (text(model.modelId) ? [[text(model.modelId)!, model] as const] : []))
+    asList(asObject(asObject(asObject(initialize)._meta).modelState).availableModels)
+      .map(asObject)
+      .flatMap((model) => (asText(model.modelId) ? [[asText(model.modelId)!, model] as const] : []))
   )
   const lines = listing.split('\n').map((line) => line.trim())
   // Without a sign-in, Grok still lists a model: the reason it gives is what counts.
@@ -42,13 +42,15 @@ export function grokModels(listing: string, initialize?: unknown): ModelOption[]
     if (match === null) continue
     const [, star, id, rest] = match
     const model = told.get(id) ?? {}
-    const meta = object(model._meta)
-    const defaultEffort = text(meta.reasoningEffort)
+    const meta = asObject(model._meta)
+    const defaultEffort = asText(meta.reasoningEffort)
     models.push({
       id,
-      label: text(model.name) ?? id,
-      ...(text(model.description) ? { description: text(model.description) } : {}),
-      efforts: list(meta.reasoningEfforts).flatMap((effort) => text(object(effort).value) ?? []),
+      label: asText(model.name) ?? id,
+      ...(asText(model.description) ? { description: asText(model.description) } : {}),
+      efforts: asList(meta.reasoningEfforts).flatMap(
+        (effort) => asText(asObject(effort).value) ?? []
+      ),
       ...(defaultEffort ? { defaultEffort } : {}),
       ...(star !== undefined || rest.includes('(default)') ? { isDefault: true } : {})
     })
@@ -62,19 +64,19 @@ const PERIODS: Record<string, string> = { daily: 'Day', weekly: 'Week', monthly:
 
 /** Reads `grok usage --json`: the plan's limit over its period, by how much is used. */
 export function grokUsage(output: string): Usage {
-  const data = object(JSON.parse(output))
-  const used = number(data.usedPercent)
+  const data = asObject(JSON.parse(output))
+  const used = asNumber(data.usedPercent)
   if (data.status !== 'ok' || used === undefined) {
     throw new Error('`grok usage` gave no limit the app can read.')
   }
-  const plan = text(data.plan)
+  const plan = asText(data.plan)
   const resetsAt = isoTime(data.resetsAt)
   return {
     ...(plan ? { plan } : {}),
     windows: [
       {
-        label: PERIODS[text(data.period) ?? ''] ?? text(data.period) ?? 'Limit',
-        usedPercent: percent(used),
+        label: PERIODS[asText(data.period) ?? ''] ?? asText(data.period) ?? 'Limit',
+        usedPercent: clampPercent(used),
         ...(resetsAt ? { resetsAt } : {})
       }
     ]
@@ -87,22 +89,22 @@ export async function readGrok(
 ): Promise<Catalog> {
   const agent = JsonLines.start(located, ['agent', 'stdio'], true)
   try {
-    const greeting = agent.request('initialize', {
+    const greeting = agent.sendRequest('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: client
     })
-    return await collect({
-      models: Promise.all([run(located, ['models']), greeting.catch(() => undefined)]).then(
+    return await collectCatalogParts({
+      models: Promise.all([runCli(located, ['models']), greeting.catch(() => undefined)]).then(
         ([listing, hello]) => grokModels(listing, hello)
       ),
       modes: readHelp(located).then((help) =>
-        modesOf(flagValues(help, '--permission-mode'), '--permission-mode')
+        modesFromFlag(flagValues(help, '--permission-mode'), '--permission-mode')
       ),
       // While Grok cannot answer, the reason is its own words.
-      usage: run(located, ['usage', '--json']).then(grokUsage)
+      usage: runCli(located, ['usage', '--json']).then(grokUsage)
     })
   } finally {
-    agent.close()
+    agent.closeConnection()
   }
 }

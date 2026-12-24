@@ -134,7 +134,7 @@ function TurnView({
 }
 
 /** The number of the first entry of a turn: its key while the list grows. */
-function firstKey(turn: Turn): number {
+function firstEntryKey(turn: Turn): number {
   const all = [...turn.sent, ...turn.steps, ...turn.result, ...turn.closing]
   return Math.min(...all.map((numbered) => numbered.key))
 }
@@ -197,7 +197,7 @@ export function AgentChat({
         )}
         {turns.map((turn, index) => (
           <TurnView
-            key={firstKey(turn)}
+            key={firstEntryKey(turn)}
             turn={turn}
             running={!turn.finished && working && index === turns.length - 1}
             failed={failed}

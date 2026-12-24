@@ -24,8 +24,8 @@ const CATALOG: AgentCatalog = {
 
 function answer(api: Partial<Api>): Api {
   const full = {
-    agents: vi.fn(async () => CLIS),
-    catalog: vi.fn(async () => CATALOG),
+    listAgents: vi.fn(async () => CLIS),
+    readCatalog: vi.fn(async () => CATALOG),
     ...api
   } as unknown as Api
   window.api = full as Window['api']
@@ -51,14 +51,14 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('AgentCards', () => {
   it('says it is looking while the CLIs are looked for', () => {
-    answer({ agents: () => new Promise(() => {}) })
+    answer({ listAgents: () => new Promise(() => {}) })
     render(<Cards />)
 
     expect(screen.getByRole('status')).toHaveTextContent('Looking for the agents…')
   })
 
   it('reads the options of an installed CLI, and says so meanwhile', async () => {
-    answer({ catalog: () => new Promise(() => {}) })
+    answer({ readCatalog: () => new Promise(() => {}) })
     render(<Cards />)
 
     expect(await screen.findByText('Reading its models…')).toBeInTheDocument()
@@ -178,13 +178,13 @@ describe('AgentCards', () => {
     expect(
       await screen.findByText('Not available: the “agy” command is not installed.')
     ).toBeInTheDocument()
-    expect(api.catalog).not.toHaveBeenCalledWith('agy')
+    expect(api.readCatalog).not.toHaveBeenCalledWith('agy')
     expect(within(card('agy')).queryByRole('button')).not.toBeInTheDocument()
   })
 
   it('says "Add Agent" on each card, and names the CLI to a screen reader', async () => {
     answer({
-      agents: async () => [
+      listAgents: async () => [
         { name: 'agy', title: 'Antigravity', binary: 'agy', available: true },
         { name: 'codex', title: 'Codex', binary: 'codex', available: true }
       ]
@@ -199,7 +199,7 @@ describe('AgentCards', () => {
 
   it("shows the CLI's words for a part it could not give", async () => {
     answer({
-      catalog: async () => ({
+      readCatalog: async () => ({
         ...CATALOG,
         modes: [],
         usage: { windows: [] },
@@ -214,7 +214,7 @@ describe('AgentCards', () => {
 
   it('says so when the options of a CLI could not be read at all, and adds no agent on it', async () => {
     answer({
-      catalog: async () => {
+      readCatalog: async () => {
         throw new Error("Error invoking remote method 'api:catalog': Error: It broke.")
       }
     })
@@ -229,7 +229,7 @@ describe('AgentCards', () => {
 
   it('says so when the CLIs could not be looked for', async () => {
     answer({
-      agents: async () => {
+      listAgents: async () => {
         throw new Error('broken')
       }
     })

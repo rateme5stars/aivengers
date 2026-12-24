@@ -1,6 +1,6 @@
 import type { AgentChange, AgentSetting, PermissionAsk } from '../../shared/api'
 import type { Located } from '../agents/agents'
-import { list, object, text } from '../agents/catalog/collect'
+import { asList, asObject, asText } from '../agents/catalog/collect'
 import { JsonLines, type Rpc } from '../agents/json-lines'
 import type { Fence } from '../fence/rules'
 import type { AgentRoad, AgentToolsServer, Listener } from './agent'
@@ -61,43 +61,46 @@ export function codexConfig(mode: string, fence?: Fence): Record<string, unknown
 
 /** A tool call of Codex in one line, from the item that starts it; undefined for what is no tool. */
 export function codexTool(item: unknown): { tool: string; detail: string } | undefined {
-  const given = object(item)
+  const given = asObject(item)
   switch (given.type) {
     case 'commandExecution':
-      return { tool: 'shell', detail: firstLine(text(given.command) ?? '') }
+      return { tool: 'shell', detail: firstLine(asText(given.command) ?? '') }
     case 'fileChange':
       return {
         tool: 'edit',
-        detail: list(given.changes)
-          .map((change) => text(object(change).path))
+        detail: asList(given.changes)
+          .map((change) => asText(asObject(change).path))
           .filter((path) => path !== undefined)
           .join(', ')
       }
     case 'mcpToolCall':
-      return { tool: `${text(given.server) ?? 'mcp'}.${text(given.tool) ?? 'tool'}`, detail: '' }
+      return {
+        tool: `${asText(given.server) ?? 'mcp'}.${asText(given.tool) ?? 'tool'}`,
+        detail: ''
+      }
     case 'webSearch':
-      return { tool: 'web search', detail: text(given.query) ?? '' }
+      return { tool: 'web search', detail: asText(given.query) ?? '' }
     default:
       return undefined
   }
 }
 
 /** What Codex asks the user's permission for: a command it would run, or files it would change. */
-function asked(method: string, params: unknown): PermissionAsk | undefined {
-  const given = object(params)
-  const command = text(given.command)
+function permissionAskOf(method: string, params: unknown): PermissionAsk | undefined {
+  const given = asObject(params)
+  const command = asText(given.command)
   if (method === 'item/commandExecution/requestApproval') {
     return {
       tool: 'shell',
-      detail: firstLine(command ?? text(given.reason) ?? ''),
+      detail: firstLine(command ?? asText(given.reason) ?? ''),
       ...(command === undefined ? {} : { command })
     }
   }
   if (method === 'item/fileChange/requestApproval') {
-    const root = text(given.grantRoot)
+    const root = asText(given.grantRoot)
     return {
       tool: 'edit',
-      detail: text(given.reason) ?? 'a change to files',
+      detail: asText(given.reason) ?? 'a change to files',
       ...(root === undefined ? {} : { paths: [root] })
     }
   }
@@ -158,7 +161,7 @@ export async function openCodex(
   let turn: Turn | undefined
 
   rpc.onRequest(async (method, params) => {
-    const what = asked(method, params)
+    const what = permissionAskOf(method, params)
     if (what === undefined) throw new Error('Not supported')
     const allowed = listen.ask === undefined ? false : await listen.ask(what)
     if (allowed === false)
@@ -167,15 +170,15 @@ export async function openCodex(
     return { decision: allowed === undefined ? 'cancel' : allowed ? 'accept' : 'decline' }
   })
   rpc.onNotification((method, params) => {
-    const given = object(params)
-    const item = object(given.item)
+    const given = asObject(params)
+    const item = asObject(given.item)
     switch (method) {
       case 'turn/started':
-        if (turn !== undefined) turn.id = text(object(given.turn).id) ?? turn.id
+        if (turn !== undefined) turn.id = asText(asObject(given.turn).id) ?? turn.id
         break
       case 'item/started': {
         const tool = codexTool(item)
-        const id = text(item.id)
+        const id = asText(item.id)
         if (tool !== undefined) {
           listen.activity?.({ kind: 'tool', ...tool, ...(id === undefined ? {} : { toolId: id }) })
         }
@@ -183,14 +186,14 @@ export async function openCodex(
       }
       case 'item/completed': {
         if (item.type === 'agentMessage') {
-          const words = text(item.text)
+          const words = asText(item.text)
           if (words === undefined) break
           if (turn !== undefined) turn.said = words
           listen.activity?.({ kind: 'text', text: words })
-        } else if (codexTool(item) !== undefined && text(item.id) !== undefined) {
+        } else if (codexTool(item) !== undefined && asText(item.id) !== undefined) {
           listen.activity?.({
             kind: 'tool_done',
-            toolId: text(item.id)!,
+            toolId: asText(item.id)!,
             failed: item.status === 'failed' || item.status === 'declined'
           })
         }
@@ -199,21 +202,21 @@ export async function openCodex(
       case 'turn/completed': {
         const ending = turn
         turn = undefined
-        const problem = text(object(object(given.turn).error).message)
+        const problem = asText(asObject(asObject(given.turn).error).message)
         if (problem !== undefined) ending?.fail(new Error(problem))
         else ending?.done(ending.said)
         break
       }
     }
   })
-  rpc.onEnd((error) => {
+  rpc.onConnectionEnd((error) => {
     turn?.fail(new Error(`Codex stopped: ${error.message}`))
     turn = undefined
   })
 
   try {
-    await rpc.request('initialize', { clientInfo: client })
-    rpc.notify('initialized')
+    await rpc.sendRequest('initialize', { clientInfo: client })
+    rpc.sendNotification('initialized')
     const config =
       tools === undefined
         ? codexConfig(setting.mode, fence)
@@ -231,7 +234,7 @@ export async function openCodex(
     /** Codex says which profile it took: settings of the user's may set it aside. */
     const fenced = (answer: unknown): void => {
       if (!ownSandbox) return
-      const taken = text(object(object(answer).activePermissionProfile).id)
+      const taken = asText(asObject(asObject(answer).activePermissionProfile).id)
       if (taken !== FENCE_PROFILE) {
         throw new Error(
           `Codex did not take the app's fence (it runs with ${taken ?? 'no permission profile'}): its settings may choose a sandbox_mode, which sets permission profiles aside.`
@@ -242,7 +245,7 @@ export async function openCodex(
     if (resume !== undefined) {
       try {
         fenced(
-          await rpc.request('thread/resume', { ...where, threadId: resume, excludeTurns: true })
+          await rpc.sendRequest('thread/resume', { ...where, threadId: resume, excludeTurns: true })
         )
         thread = resume
       } catch (error) {
@@ -254,28 +257,28 @@ export async function openCodex(
       }
     }
     if (thread === undefined) {
-      const started = await rpc.request('thread/start', where)
+      const started = await rpc.sendRequest('thread/start', where)
       fenced(started)
-      thread = text(object(object(started).thread).id)
+      thread = asText(asObject(asObject(started).thread).id)
     }
     if (thread === undefined) throw new Error('Codex started no conversation.')
     const threadId = thread
     listen.session?.(threadId)
 
     return {
-      send(message) {
+      sendMessage(message) {
         if (turn !== undefined) return Promise.reject(new Error('Codex is in a turn already.'))
         return new Promise<string>((done, fail) => {
           turn = { said: '', done, fail }
           rpc
-            .request('turn/start', {
+            .sendRequest('turn/start', {
               threadId,
               input: [{ type: 'text', text: message, text_elements: [] }],
               ...(now.model ? { model: now.model } : {}),
               ...(now.effort ? { effort: now.effort } : {})
             })
             .then((answer) => {
-              if (turn !== undefined) turn.id ??= text(object(object(answer).turn).id)
+              if (turn !== undefined) turn.id ??= asText(asObject(asObject(answer).turn).id)
             })
             .catch((error: Error) => {
               turn = undefined
@@ -283,11 +286,11 @@ export async function openCodex(
             })
         })
       },
-      async stop() {
+      async stopTurn() {
         if (turn?.id === undefined) return
-        await rpc.request('turn/interrupt', { threadId, turnId: turn.id })
+        await rpc.sendRequest('turn/interrupt', { threadId, turnId: turn.id })
       },
-      async configure(change) {
+      async changeSetting(change) {
         // The permission profile is set when the conversation starts.
         if (change.mode !== now.mode) {
           throw new Error('Codex takes another mode only in a new session.')
@@ -295,10 +298,10 @@ export async function openCodex(
         // The model and the effort go with the next turn.
         now = { ...change }
       },
-      close: () => rpc.close()
+      closeCli: () => rpc.closeConnection()
     }
   } catch (error) {
-    rpc.close()
+    rpc.closeConnection()
     throw error
   }
 }

@@ -41,10 +41,10 @@ function saved(id: string, project: string, updatedAt: string): Saved {
 describe('SessionStore', () => {
   it('keeps a session, and reads it back after a restart', async () => {
     const store = new SessionStore(join(folder, 'sessions'))
-    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
-    store.flush()
+    store.saveSession(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.writePending()
 
-    expect(await new SessionStore(join(folder, 'sessions')).read(ID_1)).toEqual(
+    expect(await new SessionStore(join(folder, 'sessions')).readSession(ID_1)).toEqual(
       saved(ID_1, '/work/site', '2026-12-19T12:00:00Z')
     )
   })
@@ -53,10 +53,10 @@ describe('SessionStore', () => {
     vi.useFakeTimers()
     const dir = join(folder, 'sessions')
     const store = new SessionStore(dir)
-    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
-    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:05Z'))
+    store.saveSession(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.saveSession(saved(ID_1, '/work/site', '2026-12-19T12:00:05Z'))
     // What waits is read as it is.
-    expect((await store.read(ID_1))?.updatedAt).toBe('2026-12-19T12:00:05Z')
+    expect((await store.readSession(ID_1))?.updatedAt).toBe('2026-12-19T12:00:05Z')
 
     vi.advanceTimersByTime(300)
 
@@ -64,16 +64,18 @@ describe('SessionStore', () => {
     expect(await readdir(dir)).toEqual(['-work-site'])
     expect(await readdir(join(dir, '-work-site'))).toEqual([ID_1])
     expect(await readdir(join(dir, '-work-site', ID_1))).toEqual(['session.json'])
-    expect((await new SessionStore(dir).read(ID_1))?.updatedAt).toBe('2026-12-19T12:00:05Z')
+    expect((await new SessionStore(dir).readSession(ID_1))?.updatedAt).toBe('2026-12-19T12:00:05Z')
   })
 
   it('lists the sessions of a project, the most recent first', async () => {
     const store = new SessionStore(join(folder, 'sessions'))
-    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
-    store.save(saved(ID_2, '/work/site', '2026-12-19T13:00:00Z'))
-    store.save(saved('33333333-3333-4333-8333-333333333333', '/work/other', '2026-12-19T14:00:00Z'))
+    store.saveSession(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.saveSession(saved(ID_2, '/work/site', '2026-12-19T13:00:00Z'))
+    store.saveSession(
+      saved('33333333-3333-4333-8333-333333333333', '/work/other', '2026-12-19T14:00:00Z')
+    )
 
-    const list = await store.list('/work/site')
+    const list = await store.listSessions('/work/site')
 
     expect(list.map((info) => info.id)).toEqual([ID_2, ID_1])
     expect(list[0]).toEqual({
@@ -90,16 +92,21 @@ describe('SessionStore', () => {
     const dir = join(folder, 'sessions')
     const store = new SessionStore(dir)
     const first = saved(ID_1, '/work/site', '2026-12-19T12:00:00Z')
-    store.save({ ...first, session: { ...first.session, goal: 'A tea shop.\nIn two languages.' } })
+    store.saveSession({
+      ...first,
+      session: { ...first.session, goal: 'A tea shop.\nIn two languages.' }
+    })
 
-    const renamed = await store.rename(ID_1, '  Tea\n shop   v2 ')
+    const renamed = await store.renameSession(ID_1, '  Tea\n shop   v2 ')
     expect(renamed).toMatchObject({ id: ID_1, title: 'Tea shop v2' })
-    expect(await new SessionStore(dir).list('/work/site')).toMatchObject([{ title: 'Tea shop v2' }])
-    expect((await store.rename(ID_1, 'x'.repeat(120))).title).toHaveLength(80)
+    expect(await new SessionStore(dir).listSessions('/work/site')).toMatchObject([
+      { title: 'Tea shop v2' }
+    ])
+    expect((await store.renameSession(ID_1, 'x'.repeat(120))).title).toHaveLength(80)
 
-    const back = await store.rename(ID_1, '   ')
+    const back = await store.renameSession(ID_1, '   ')
     expect(back.title).toBe('A tea shop.')
-    expect((await new SessionStore(dir).read(ID_1))?.session).not.toHaveProperty('title')
+    expect((await new SessionStore(dir).readSession(ID_1))?.session).not.toHaveProperty('title')
     // The time it was last used stays: a name is not something that happened in it.
     expect(back.updatedAt).toBe('2026-12-19T12:00:00Z')
   })
@@ -116,8 +123,8 @@ describe('SessionStore', () => {
   it('keeps the data where only the user can open it', async () => {
     const dir = join(folder, 'data')
     const store = new SessionStore(dir)
-    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
-    store.flush()
+    store.saveSession(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.writePending()
 
     for (const one of [dir, join(dir, '-work-site'), join(dir, '-work-site', ID_1)]) {
       expect((await stat(one)).mode & 0o777).toBe(0o700)
@@ -126,43 +133,43 @@ describe('SessionStore', () => {
 
   it('lists only the sessions of the project, when another path gives the same folder', async () => {
     const store = new SessionStore(join(folder, 'sessions'))
-    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
-    store.save(saved(ID_2, '/work-site', '2026-12-19T13:00:00Z'))
+    store.saveSession(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.saveSession(saved(ID_2, '/work-site', '2026-12-19T13:00:00Z'))
 
-    expect((await store.list('/work/site')).map((info) => info.id)).toEqual([ID_1])
-    expect((await store.list('/work-site')).map((info) => info.id)).toEqual([ID_2])
+    expect((await store.listSessions('/work/site')).map((info) => info.id)).toEqual([ID_1])
+    expect((await store.listSessions('/work-site')).map((info) => info.id)).toEqual([ID_2])
   })
 
   it('lists nothing before the first session', async () => {
-    expect(await new SessionStore(join(folder, 'none')).list('/work/site')).toEqual([])
+    expect(await new SessionStore(join(folder, 'none')).listSessions('/work/site')).toEqual([])
   })
 
   it('deletes a session, even one not written yet', async () => {
     const store = new SessionStore(join(folder, 'sessions'))
-    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
-    store.flush()
-    store.save(saved(ID_2, '/work/site', '2026-12-19T12:00:00Z'))
+    store.saveSession(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.writePending()
+    store.saveSession(saved(ID_2, '/work/site', '2026-12-19T12:00:00Z'))
 
-    await store.remove(ID_1)
-    await store.remove(ID_2)
-    store.flush()
+    await store.removeSession(ID_1)
+    await store.removeSession(ID_2)
+    store.writePending()
 
-    expect(await store.list('/work/site')).toEqual([])
+    expect(await store.listSessions('/work/site')).toEqual([])
   })
 
   it('deletes the folder of a session with all it holds, and the project folder with its last session', async () => {
     const dir = join(folder, 'sessions')
     const store = new SessionStore(dir)
-    store.save(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
-    store.save(saved(ID_2, '/work/site', '2026-12-19T12:00:00Z'))
-    store.flush()
+    store.saveSession(saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'))
+    store.saveSession(saved(ID_2, '/work/site', '2026-12-19T12:00:00Z'))
+    store.writePending()
     await mkdir(join(dir, '-work-site', ID_1, 'uploads'))
     await writeFile(join(dir, '-work-site', ID_1, 'uploads', 'mockup.png'), 'png')
 
-    await store.remove(ID_1)
+    await store.removeSession(ID_1)
     expect(await readdir(join(dir, '-work-site'))).toEqual([ID_2])
 
-    await store.remove(ID_2)
+    await store.removeSession(ID_2)
     expect(await readdir(dir)).toEqual([])
   })
 
@@ -171,18 +178,20 @@ describe('SessionStore', () => {
     const store = new SessionStore(dir)
     const { session } = saved(ID_1, '/work/site', '2026-12-19T12:00:00Z')
 
-    expect(store.uploadsOf(session, 'shared')).toBe(
+    expect(store.uploadsFolderOf(session, 'shared')).toBe(
       join(dir, '-work-site', ID_1, 'uploads', 'shared')
     )
 
-    await mkdir(store.uploadsOf(session, 'shared'), { recursive: true })
-    await store.discard(session)
+    await mkdir(store.uploadsFolderOf(session, 'shared'), { recursive: true })
+    await store.discardSession(session)
     expect(await readdir(dir)).toEqual([])
   })
 
   it('takes no id it did not make: an id is never a path', async () => {
     const store = new SessionStore(join(folder, 'sessions'))
-    await expect(store.read('../projects')).rejects.toThrow('There is no session ../projects.')
-    await expect(store.remove('../../x')).rejects.toThrow()
+    await expect(store.readSession('../projects')).rejects.toThrow(
+      'There is no session ../projects.'
+    )
+    await expect(store.removeSession('../../x')).rejects.toThrow()
   })
 })

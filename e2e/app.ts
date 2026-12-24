@@ -3,7 +3,7 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } fr
 import { homedir, tmpdir } from 'os'
 import { basename, join, resolve } from 'path'
 import { _electron as electron, type ElectronApplication } from '@playwright/test'
-import { personalRoots, within } from '../src/main/fence/rules'
+import { personalRoots, isInside } from '../src/main/fence/rules'
 
 const BUILT = resolve('.tmp/e2e/main/index.js')
 
@@ -44,7 +44,7 @@ export interface FakeAgy {
  */
 export async function installFakeAgy(home: Home): Promise<FakeAgy> {
   let node = await realpath(process.execPath)
-  if (personalRoots(process.platform, homedir()).some((root) => within(root, node))) {
+  if (personalRoots(process.platform, homedir()).some((root) => isInside(root, node))) {
     const copy = join(home.root, 'node', basename(node))
     await mkdir(join(copy, '..'), { recursive: true })
     await copyFile(node, copy, constants.COPYFILE_FICLONE)

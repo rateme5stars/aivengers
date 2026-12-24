@@ -26,49 +26,49 @@ export class RecentProjects {
   constructor(private readonly file: string) {}
 
   /** The projects whose folder still exists. */
-  async list(): Promise<Project[]> {
-    const entries = await this.read()
+  async listProjects(): Promise<Project[]> {
+    const entries = await this.readEntries()
     const present = await Promise.all(entries.map((entry) => isFolder(entry.path)))
     return entries.filter((_, i) => present[i]).map(projectOf)
   }
 
   /** Puts a folder at the top of the list: once only, and within the limit. */
-  async add(path: string): Promise<Project> {
-    const entries = await this.read()
+  async addProject(path: string): Promise<Project> {
+    const entries = await this.readEntries()
     const entry = entries.find((one) => one.path === path) ?? { path }
-    await this.write([entry, ...entries.filter((one) => one !== entry)].slice(0, MAX_RECENT))
+    await this.writeEntries([entry, ...entries.filter((one) => one !== entry)].slice(0, MAX_RECENT))
     return projectOf(entry)
   }
 
   /** Whether a folder is in the list. */
-  async has(path: string): Promise<boolean> {
-    return (await this.read()).some((one) => one.path === path)
+  async hasProject(path: string): Promise<boolean> {
+    return (await this.readEntries()).some((one) => one.path === path)
   }
 
   /** Opens a project of the list again. Null for a path not in the list or a folder gone. */
-  async reopen(path: string): Promise<Project | null> {
-    if (!(await this.has(path)) || !(await isFolder(path))) return null
-    return this.add(path)
+  async reopenProject(path: string): Promise<Project | null> {
+    if (!(await this.hasProject(path)) || !(await isFolder(path))) return null
+    return this.addProject(path)
   }
 
   /**
    * Gives a project of the list a name of its own. An empty name gives it back
    * the name of its folder. Null for a path not in the list.
    */
-  async rename(path: string, name: string): Promise<Project | null> {
-    const entries = await this.read()
+  async renameProject(path: string, name: string): Promise<Project | null> {
+    const entries = await this.readEntries()
     const entry = entries.find((one) => one.path === path)
     if (entry === undefined) return null
     const given = name.trim().slice(0, MAX_NAME)
     if (given === '') delete entry.name
     else entry.name = given
-    await this.write(entries)
+    await this.writeEntries(entries)
     return projectOf(entry)
   }
 
   /** The paths of a project closed to the agents. None for a path not in the list. */
-  async closed(path: string): Promise<ClosedPath[]> {
-    return (await this.read()).find((one) => one.path === path)?.closed ?? []
+  async closedPaths(path: string): Promise<ClosedPath[]> {
+    return (await this.readEntries()).find((one) => one.path === path)?.closed ?? []
   }
 
   /**
@@ -76,8 +76,8 @@ export class RecentProjects {
    * before: each once, and none inside a folder closed already. Null for a
    * path not in the list.
    */
-  async setClosed(path: string, closed: ClosedPath[]): Promise<ClosedPath[] | null> {
-    const entries = await this.read()
+  async setClosedPaths(path: string, closed: ClosedPath[]): Promise<ClosedPath[] | null> {
+    const entries = await this.readEntries()
     const entry = entries.find((one) => one.path === path)
     if (entry === undefined) return null
     const clean = new Map<string, ClosedPath>()
@@ -95,27 +95,27 @@ export class RecentProjects {
     )
     if (kept.length === 0) delete entry.closed
     else entry.closed = kept
-    await this.write(entries)
+    await this.writeEntries(entries)
     return kept
   }
 
   /** Takes a project off the list. Its folder is not touched. Returns the list left. */
-  async remove(path: string): Promise<Project[]> {
-    await this.write((await this.read()).filter((one) => one.path !== path))
-    return this.list()
+  async removeProject(path: string): Promise<Project[]> {
+    await this.writeEntries((await this.readEntries()).filter((one) => one.path !== path))
+    return this.listProjects()
   }
 
-  private async read(): Promise<Entry[]> {
+  private async readEntries(): Promise<Entry[]> {
     try {
       const value: unknown = JSON.parse(await readFile(this.file, 'utf8'))
-      return Array.isArray(value) ? value.filter(isEntry) : []
+      return Array.isArray(value) ? value.filter(isProjectEntry) : []
     } catch {
       // No file yet, or one that cannot be read: no project.
       return []
     }
   }
 
-  private async write(entries: Entry[]): Promise<void> {
+  private async writeEntries(entries: Entry[]): Promise<void> {
     // Only the user can open the app's data.
     await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
     await writeFile(this.file, JSON.stringify(entries, null, 2))
@@ -126,17 +126,17 @@ function projectOf(entry: Entry): Project {
   return { name: entry.name ?? basename(entry.path), path: entry.path }
 }
 
-function isEntry(value: unknown): value is Entry {
+function isProjectEntry(value: unknown): value is Entry {
   if (typeof value !== 'object' || value === null) return false
   const { path, name, closed } = value as Record<string, unknown>
   return (
     typeof path === 'string' &&
     (name === undefined || typeof name === 'string') &&
-    (closed === undefined || (Array.isArray(closed) && closed.every(isClosed)))
+    (closed === undefined || (Array.isArray(closed) && closed.every(isClosedPath)))
   )
 }
 
-function isClosed(value: unknown): value is ClosedPath {
+function isClosedPath(value: unknown): value is ClosedPath {
   if (typeof value !== 'object' || value === null) return false
   const { path, why } = value as Record<string, unknown>
   return typeof path === 'string' && (why === undefined || typeof why === 'string')

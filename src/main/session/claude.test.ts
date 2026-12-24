@@ -207,9 +207,9 @@ describe('openClaude', () => {
     ])
     const agent = openClaude(LOCATED, SETTING, '/w', { query: claude.query })
 
-    expect(await agent.send('ping')).toBe('ping: pong')
+    expect(await agent.sendMessage('ping')).toBe('ping: pong')
     // The conversation goes on: the next message is the next turn.
-    expect(await agent.send('again')).toBe('again: pong')
+    expect(await agent.sendMessage('again')).toBe('again: pong')
   })
 
   it('tells what the agent writes and the tools it calls on the way', async () => {
@@ -234,7 +234,7 @@ describe('openClaude', () => {
     const listen = { activity: vi.fn(), session: vi.fn() }
     const agent = openClaude(LOCATED, SETTING, '/w', { query: claude.query, listen })
 
-    await agent.send('ping')
+    await agent.sendMessage('ping')
 
     expect(listen.activity.mock.calls.map(([activity]) => activity)).toEqual([
       { kind: 'text', text: 'Let me look.' },
@@ -249,12 +249,12 @@ describe('openClaude', () => {
     const claude = fake(() => [])
     const agent = openClaude(LOCATED, SETTING, '/w', { query: claude.query })
 
-    await agent.configure({ model: 'haiku', effort: 'high', mode: 'plan' })
+    await agent.changeSetting({ model: 'haiku', effort: 'high', mode: 'plan' })
     expect(claude.controls.setModel).toHaveBeenCalledWith('haiku')
     expect(claude.controls.setPermissionMode).not.toHaveBeenCalled()
     expect(claude.controls.applyFlagSettings).not.toHaveBeenCalled()
 
-    await agent.configure({ model: 'haiku', effort: '', mode: '' })
+    await agent.changeSetting({ model: 'haiku', effort: '', mode: '' })
     expect(claude.controls.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: null })
     expect(claude.controls.setPermissionMode).toHaveBeenCalledWith('default')
     expect(claude.controls.setModel).toHaveBeenCalledTimes(1)
@@ -264,7 +264,7 @@ describe('openClaude', () => {
     const claude = fake(() => [])
     const agent = openClaude(LOCATED, SETTING, '/w', { query: claude.query })
 
-    await agent.stop()
+    await agent.stopTurn()
 
     expect(claude.interrupt).toHaveBeenCalled()
   })
@@ -279,14 +279,14 @@ describe('openClaude', () => {
     ])
     const agent = openClaude(LOCATED, SETTING, '/w', { query: claude.query })
 
-    await expect(agent.send('ping')).rejects.toThrow('It broke.')
+    await expect(agent.sendMessage('ping')).rejects.toThrow('It broke.')
   })
 
   it('says so when Claude Code ends before it answers', async () => {
     const claude = fake(() => [])
     const agent = openClaude(LOCATED, SETTING, '/w', { query: claude.query })
-    const answer = agent.send('ping')
-    agent.close()
+    const answer = agent.sendMessage('ping')
+    agent.closeCli()
 
     await expect(answer).rejects.toThrow('Claude Code ended before it answered.')
   })
@@ -294,9 +294,9 @@ describe('openClaude', () => {
   it('ends the messages and closes Claude Code', async () => {
     const claude = fake((text) => [success(text)])
     const agent = openClaude(LOCATED, SETTING, '/w', { query: claude.query })
-    await agent.send('ping')
+    await agent.sendMessage('ping')
 
-    agent.close()
+    agent.closeCli()
 
     expect(claude.close).toHaveBeenCalled()
     // No message comes after the end.

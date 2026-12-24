@@ -12,13 +12,13 @@ export interface AgentRoad {
    * the agent writes and does on the way goes to the listener the road was
    * opened with.
    */
-  send(text: string): Promise<string>
+  sendMessage(text: string): Promise<string>
   /** Stops the turn the agent is in: `send` then ends. */
-  stop(): Promise<void>
+  stopTurn(): Promise<void>
   /** Changes the model, effort or mode; the CLI takes them for what comes next. */
-  configure(change: AgentChange): Promise<void>
+  changeSetting(change: AgentChange): Promise<void>
   /** Ends the CLI of the agent. */
-  close(): void
+  closeCli(): void
 }
 
 /** The app's tools for an agent: an MCP server on this machine, by its name. */

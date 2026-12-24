@@ -51,19 +51,19 @@ export function ProjectsScreen({
     window.api.recentProjects().then(setRecent)
   }, [])
 
-  async function open(): Promise<void> {
+  async function chooseProjectFolder(): Promise<void> {
     const project = await window.api.openProject()
     if (project) onOpen(project)
   }
 
-  async function reopen(path: string): Promise<void> {
+  async function reopenProject(path: string): Promise<void> {
     const project = await window.api.reopenProject(path)
     if (project) onOpen(project)
     // The folder is gone: show the list as it is now.
     else setRecent(await window.api.recentProjects())
   }
 
-  async function rename(event: React.FormEvent): Promise<void> {
+  async function submitRename(event: React.FormEvent): Promise<void> {
     event.preventDefault()
     if (renaming === null) return
     await window.api.renameProject(renaming.path, draft)
@@ -71,7 +71,7 @@ export function ProjectsScreen({
     setRenaming(null)
   }
 
-  async function remove(path: string): Promise<void> {
+  async function removeProject(path: string): Promise<void> {
     setRemoving(path)
     try {
       setRecent(await window.api.removeProject(path))
@@ -96,7 +96,7 @@ export function ProjectsScreen({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <Button onClick={open}>
+          <Button onClick={chooseProjectFolder}>
             <FolderOpen data-icon="inline-start" />
             Choose folder…
           </Button>
@@ -116,7 +116,7 @@ export function ProjectsScreen({
                     key={project.path}
                     // The hover colour is on the cells: a table row cannot have round corners.
                     // A click anywhere on the row opens the project.
-                    onClick={() => reopen(project.path)}
+                    onClick={() => reopenProject(project.path)}
                     className="cursor-pointer border-0 hover:bg-transparent has-aria-expanded:bg-transparent [&:hover>td]:bg-muted/50 [&>td:first-child]:rounded-l-lg [&>td:last-child]:rounded-r-lg"
                   >
                     <TableCell className="font-medium">
@@ -181,7 +181,7 @@ export function ProjectsScreen({
                               <AlertDialogCancel>Keep it</AlertDialogCancel>
                               <AlertDialogAction
                                 variant="destructive"
-                                onClick={() => remove(project.path)}
+                                onClick={() => removeProject(project.path)}
                               >
                                 Remove project
                               </AlertDialogAction>
@@ -199,7 +199,7 @@ export function ProjectsScreen({
       )}
       <Dialog open={renaming !== null} onOpenChange={(next) => !next && setRenaming(null)}>
         <DialogContent>
-          <form className="flex flex-col gap-4" onSubmit={rename}>
+          <form className="flex flex-col gap-4" onSubmit={submitRename}>
             <DialogHeader>
               <DialogTitle>Rename the project</DialogTitle>
               <DialogDescription>

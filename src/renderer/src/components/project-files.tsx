@@ -55,10 +55,10 @@ function fileIcon(name: string): LucideIcon {
 }
 
 /** Errors that nobody shows. */
-const UNHEARD = (): void => {}
+const IGNORE_ERROR = (): void => {}
 
 /** The closed path that holds `path`: itself, or a folder above it. */
-function holder(closed: ClosedPath[], path: string): ClosedPath | undefined {
+function closedPathHolding(closed: ClosedPath[], path: string): ClosedPath | undefined {
   return closed.find((one) => one.path === path || path.startsWith(one.path + '/'))
 }
 
@@ -100,7 +100,7 @@ function Row({
   ways: RowWays
 }): React.JSX.Element {
   const { closed, open, folders, onToggle, onClose, onWhy } = ways
-  const by = holder(closed, entry.path)
+  const by = closedPathHolding(closed, entry.path)
   const own = by?.path === entry.path
   const expanded = open.has(entry.path)
   const icon = createElement(
@@ -206,7 +206,7 @@ function Row({
  */
 export function ProjectFiles({
   dir,
-  onError = UNHEARD
+  onError = IGNORE_ERROR
 }: {
   dir: string
   onError?: (message: string) => void

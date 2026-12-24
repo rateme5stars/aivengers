@@ -48,7 +48,7 @@ export function FileChip({
 }
 
 /** True when what is dragged over the page is files, and not text or a link. */
-function carriesFiles(event: React.DragEvent): boolean {
+function isDraggingFiles(event: React.DragEvent): boolean {
   return [...event.dataTransfer.types].includes('Files')
 }
 
@@ -75,22 +75,22 @@ export function FileDrop({
   const [note, setNote] = useState<string>()
 
   /** Adds the files not on the list yet. */
-  function add(paths: string[]): void {
+  function addFiles(paths: string[]): void {
     const fresh = [...new Set(paths)].filter((path) => path !== '' && !files.includes(path))
     if (fresh.length > 0) onChange([...files, ...fresh])
   }
 
-  function pick(): void {
+  function pickFiles(): void {
     window.api
       .pickFiles()
       .then((paths) => {
         setNote(undefined)
-        add(paths)
+        addFiles(paths)
       })
       .catch((error: unknown) => setNote(errorText(error)))
   }
 
-  function drop(event: React.DragEvent): void {
+  function dropFiles(event: React.DragEvent): void {
     const paths: string[] = []
     let folders = 0
     for (const item of [...event.dataTransfer.items]) {
@@ -101,10 +101,10 @@ export function FileDrop({
         continue
       }
       const file = item.getAsFile()
-      if (file !== null) paths.push(window.api.pathOf(file))
+      if (file !== null) paths.push(window.api.filePathOf(file))
     }
     setNote(folders > 0 ? 'Folders are not taken: drop the files in them.' : undefined)
-    add(paths)
+    addFiles(paths)
   }
 
   return (
@@ -114,7 +114,7 @@ export function FileDrop({
         over && 'outline-2 outline-offset-4 outline-ring outline-dashed'
       )}
       onDragOver={(event) => {
-        if (!carriesFiles(event)) return
+        if (!isDraggingFiles(event)) return
         event.preventDefault()
         event.dataTransfer.dropEffect = 'copy'
         setOver(true)
@@ -124,15 +124,15 @@ export function FileDrop({
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false)
       }}
       onDrop={(event) => {
-        if (!carriesFiles(event)) return
+        if (!isDraggingFiles(event)) return
         event.preventDefault()
         setOver(false)
-        drop(event)
+        dropFiles(event)
       }}
     >
       {children}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" onClick={pick}>
+        <Button type="button" variant="outline" size="sm" onClick={pickFiles}>
           <Paperclip data-icon="inline-start" />
           Attach files for {who}…
         </Button>

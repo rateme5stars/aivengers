@@ -11,7 +11,7 @@ export interface AgentChoice {
 }
 
 /** The effort to keep when the model changes: the same if the model takes it, else its default. */
-export function effortWith(model: ModelOption | undefined, wanted: string): string {
+export function effortForModel(model: ModelOption | undefined, wanted: string): string {
   if (model === undefined) return ''
   if (model.efforts.includes(wanted)) return wanted
   return model.defaultEffort ?? ''
@@ -57,20 +57,20 @@ export interface FormAgent {
 }
 
 /** The key of a name: names that differ only in case or spaces are the same name. */
-const keyOf = (name: string): string => name.trim().toLowerCase()
+const nameKey = (name: string): string => name.trim().toLowerCase()
 
 /** The first free name "<title> <number>", from 1: "Claude Code 1", "Claude Code 2"… */
 export function nextName(agents: FormAgent[], title: string): string {
-  const taken = new Set(agents.map((agent) => keyOf(agent.name)))
+  const taken = new Set(agents.map((agent) => nameKey(agent.name)))
   let number = 1
-  while (taken.has(keyOf(`${title} ${number}`))) number += 1
+  while (taken.has(nameKey(`${title} ${number}`))) number += 1
   return `${title} ${number}`
 }
 
 /** What is wrong with the name of an agent, or undefined when nothing is. */
 export function nameProblem(agents: FormAgent[], agent: FormAgent): string | undefined {
   if (agent.name.trim() === '') return 'Give it a name.'
-  const same = agents.filter((other) => keyOf(other.name) === keyOf(agent.name))
+  const same = agents.filter((other) => nameKey(other.name) === nameKey(agent.name))
   if (same.length > 1) return 'Another agent has this name.'
   return undefined
 }

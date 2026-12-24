@@ -76,7 +76,7 @@ function SessionFooter({ project }: { project: Project }): React.JSX.Element {
 }
 
 /** Before the first news of the main process: every agent waits, with what was chosen for it. */
-function quiet(session: Session): SessionSnapshot {
+function initialSnapshot(session: Session): SessionSnapshot {
   return {
     session: session.id,
     version: 0,
@@ -93,7 +93,7 @@ function quiet(session: Session): SessionSnapshot {
  * Of two snapshots, the newer: they may come out of order. A snapshot of
  * another session that runs at the same time is not this one's.
  */
-const newer = (now: SessionSnapshot, next: SessionSnapshot | null): SessionSnapshot =>
+const newerSnapshot = (now: SessionSnapshot, next: SessionSnapshot | null): SessionSnapshot =>
   next !== null && next.session === now.session && next.version >= now.version ? next : now
 
 /**
@@ -134,7 +134,7 @@ function useCatalogs(
     for (const [brand, turns] of ended.split(' ').map((pair) => pair.split(':'))) {
       if (before.get(brand) === turns) continue
       window.api
-        .catalog(brand)
+        .readCatalog(brand)
         .then((catalog) => setCatalogs((now) => ({ ...now, [brand]: catalog })))
         // The plan limits are an extra: without new ones the old ones stay.
         .catch(() => undefined)
@@ -163,26 +163,28 @@ export function SessionScreen({
    */
   shown?: boolean
 }): React.JSX.Element {
-  const [snapshot, setSnapshot] = useState(() => quiet(session))
+  const [snapshot, setSnapshot] = useState(() => initialSnapshot(session))
   const catalogs = useCatalogs(first, session, snapshot)
   /** "discussion", or the name of the agent whose side shows. */
   const [tab, setTab] = useState('discussion')
   const [problem, setProblem] = useState<string>()
 
   useEffect(() => {
-    const stop = window.api.onSnapshot((next) => setSnapshot((now) => newer(now, next)))
+    const stop = window.api.onSnapshot((next) => setSnapshot((now) => newerSnapshot(now, next)))
     // What happened before the screen listened: the agents get the goal as the session starts.
-    void window.api.snapshot(session.id).then((next) => setSnapshot((now) => newer(now, next)))
+    void window.api
+      .sessionSnapshot(session.id)
+      .then((next) => setSnapshot((now) => newerSnapshot(now, next)))
     return stop
   }, [session.id])
 
   /** Runs a request; what goes wrong shows above the panel. */
-  function run(request: Promise<unknown>): void {
+  function runRequest(request: Promise<unknown>): void {
     setProblem(undefined)
     request.catch((error) => setProblem(errorText(error)))
   }
 
-  function close(): void {
+  function closeSession(): void {
     // The window leaves the session even when its agents could not be stopped cleanly.
     void window.api.closeSession(session.id).finally(onClose)
   }
@@ -193,7 +195,7 @@ export function SessionScreen({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2 text-sm">
         <div className="ml-auto flex gap-2">
-          <Button variant="outline" size="sm" onClick={close}>
+          <Button variant="outline" size="sm" onClick={closeSession}>
             <Square data-icon="inline-start" />
             Close session
           </Button>
@@ -281,12 +283,12 @@ export function SessionScreen({
             <AgentChat
               key={side.name}
               agent={side}
-              view={snapshot.agents[side.name] ?? quiet(session).agents[side.name]}
+              view={snapshot.agents[side.name] ?? initialSnapshot(session).agents[side.name]}
               catalog={catalogs[side.brand]}
-              onSay={(text) => run(window.api.say(session.id, side.name, text))}
-              onStop={() => run(window.api.stopAgent(session.id, side.name))}
+              onSay={(text) => runRequest(window.api.sendUserMessage(session.id, side.name, text))}
+              onStop={() => runRequest(window.api.stopAgent(session.id, side.name))}
               onConfigure={(change) =>
-                run(window.api.configureAgent(session.id, side.name, change))
+                runRequest(window.api.configureAgent(session.id, side.name, change))
               }
             />
           )}
@@ -298,7 +300,7 @@ export function SessionScreen({
           agents={session.agents}
           snapshot={snapshot}
           onAnswer={(agent, id, allow) =>
-            run(window.api.answerPermission(session.id, agent, id, allow))
+            runRequest(window.api.answerPermission(session.id, agent, id, allow))
           }
         />
       )}

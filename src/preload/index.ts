@@ -29,7 +29,7 @@ const events: ApiEvents = {
 }
 
 const local: ApiLocal = {
-  pathOf: (file) => webUtils.getPathForFile(file)
+  filePathOf: (file) => webUtils.getPathForFile(file)
 }
 
 contextBridge.exposeInMainWorld('api', { ...api, ...events, ...local })

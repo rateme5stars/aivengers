@@ -27,7 +27,7 @@ export function expandVars(value: string, env: NodeJS.ProcessEnv): string {
   })
 }
 
-function query(reg: string, key: string): Promise<string | undefined> {
+function queryRegistry(reg: string, key: string): Promise<string | undefined> {
   return new Promise((resolve) => {
     execFile(reg, ['query', key, '/v', 'Path'], { timeout: 5_000 }, (error, stdout) =>
       resolve(error ? undefined : parseRegPath(stdout))
@@ -40,7 +40,7 @@ export async function readRegistryPath(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string | undefined> {
   const reg = join(env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe')
-  const parts = await Promise.all(KEYS.map((key) => query(reg, key)))
+  const parts = await Promise.all(KEYS.map((key) => queryRegistry(reg, key)))
   const found = parts.filter((part): part is string => part !== undefined)
   return found.length === 0 ? undefined : expandVars(found.join(';'), env)
 }

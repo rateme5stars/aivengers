@@ -2,14 +2,14 @@ import type { Usage, UsageWindow } from '@shared/api'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { leftText, LOW_LEFT, titleOf, untilText } from '@/lib/limits'
+import { percentLeftText, LOW_LEFT, capitalized, timeUntilText } from '@/lib/limits'
 import { cn } from '@/lib/utils'
 
 /** What is left of a window, in percent: the CLIs say what is used. */
-const leftOf = (window: UsageWindow): number => 100 - window.usedPercent
+const percentLeft = (window: UsageWindow): number => 100 - window.usedPercent
 
 const resetText = (window: UsageWindow): string | undefined => {
-  const until = window.resetsAt === undefined ? undefined : untilText(window.resetsAt)
+  const until = window.resetsAt === undefined ? undefined : timeUntilText(window.resetsAt)
   return until === undefined ? undefined : `starts again ${until}`
 }
 
@@ -48,8 +48,8 @@ export function PlanLimits({
         {usage.plan !== undefined && <span>Plan: {usage.plan}</span>}
       </li>
       {usage.windows.map((window) => {
-        const name = titleOf(window.label)
-        const left = leftOf(window)
+        const name = capitalized(window.label)
+        const left = percentLeft(window)
         const reset = resetText(window)
         const low = left < LOW_LEFT
         return (
@@ -57,13 +57,13 @@ export function PlanLimits({
             <div className="flex items-baseline justify-between gap-3">
               <span className="font-medium">{name}</span>
               <span className={cn('text-muted-foreground', low && 'font-medium text-destructive')}>
-                {leftText(left)}
+                {percentLeftText(left)}
                 {reset !== undefined && <> · {reset}</>}
               </span>
             </div>
             <Progress
               value={left}
-              aria-label={`${name}: ${leftText(left)}`}
+              aria-label={`${name}: ${percentLeftText(left)}`}
               // The bar takes the colour of its agent, where the place gives one.
               className={cn(
                 '*:data-[slot=progress-indicator]:bg-[var(--who,var(--primary))]',
@@ -94,11 +94,11 @@ export function PlanLimitsLine({
     >
       <li className="font-medium text-foreground">Plan left</li>
       {usage.windows.map((window) => {
-        const name = titleOf(window.label)
+        const name = capitalized(window.label)
         const reset = resetText(window)
         const item = (
-          <span className={cn(leftOf(window) < LOW_LEFT && 'font-medium text-destructive')}>
-            {name}: {leftText(leftOf(window)).replace(' left', '')}
+          <span className={cn(percentLeft(window) < LOW_LEFT && 'font-medium text-destructive')}>
+            {name}: {percentLeftText(percentLeft(window)).replace(' left', '')}
           </span>
         )
         return (

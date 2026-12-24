@@ -6,7 +6,7 @@ import { AppTools } from './server'
 
 describe("the app's tools", () => {
   const tools = new AppTools()
-  afterAll(() => tools.close())
+  afterAll(() => tools.closeServer())
 
   /** A client of the protocol, as each CLI is one, at an address. */
   async function client(url: string): Promise<Client> {
@@ -16,10 +16,10 @@ describe("the app's tools", () => {
   }
 
   it('gives each agent the rules of its own fence, for a path too', async () => {
-    const ann = await tools.endpoint({
+    const ann = await tools.openEndpoint({
       rules: (path) => `rules of Ann${path ? ` for ${path}` : ''}`
     })
-    const bob = await tools.endpoint({ rules: () => 'rules of Bob' })
+    const bob = await tools.openEndpoint({ rules: () => 'rules of Bob' })
     expect(ann.name).toBe('aivengers')
     expect(ann.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f]{48}$/)
     expect(bob.url).not.toBe(ann.url)
@@ -45,14 +45,14 @@ describe("the app's tools", () => {
   })
 
   it('answers no address it did not give, nor one taken back', async () => {
-    const one = await tools.endpoint({ rules: () => 'rules' })
-    one.close()
+    const one = await tools.openEndpoint({ rules: () => 'rules' })
+    one.closeEndpoint()
     await expect(client(one.url)).rejects.toThrow()
     await expect(client(one.url.replace(/[0-9a-f]{48}$/, '0'.repeat(48)))).rejects.toThrow()
   })
 
   it('refuses a request sent through another name of the machine', async () => {
-    const one = await tools.endpoint({ rules: () => 'rules' })
+    const one = await tools.openEndpoint({ rules: () => 'rules' })
     // A web page that renames its own site to this machine sends its own name.
     const status = await new Promise<number | undefined>((done, fail) => {
       const sent = request(

@@ -80,14 +80,14 @@ export async function searchFolders(path: string, place: Place): Promise<string[
 }
 
 /** The names a command can have: on Windows it ends with one of PATHEXT, such as codex.cmd. */
-function namesOf(command: string, place: Place): string[] {
+function commandFileNames(command: string, place: Place): string[] {
   if (place.platform !== 'win32') return [command]
   const extensions = (place.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')
   return extensions.filter((ext) => ext !== '').map((ext) => command + ext.toLowerCase())
 }
 
 /** Whether a file is there and can run. A link counts by what it leads to. */
-async function runnable(file: string, place: Place): Promise<boolean> {
+async function isRunnableFile(file: string, place: Place): Promise<boolean> {
   try {
     if (!(await stat(file)).isFile()) return false
     // Windows has no right to run: a file with the right ending runs.
@@ -105,9 +105,9 @@ export async function findCommand(
   place: Place
 ): Promise<string | undefined> {
   for (const folder of folders) {
-    for (const name of namesOf(command, place)) {
+    for (const name of commandFileNames(command, place)) {
       const file = join(folder, name)
-      if (await runnable(file, place)) return file
+      if (await isRunnableFile(file, place)) return file
     }
   }
   return undefined

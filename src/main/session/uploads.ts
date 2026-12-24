@@ -98,19 +98,19 @@ export interface Given {
   own?: string[]
 }
 
-const listed = (files: string[]): string => files.map((file) => `- ${file}`).join('\n')
+const bulletList = (files: string[]): string => files.map((file) => `- ${file}`).join('\n')
 
 /** The first message of an agent: the goal, and what the user gave it with the goal. */
 export function firstMessage(goal: string, { shared = [], context = '', own = [] }: Given): string {
   const parts = [goal]
   if (shared.length > 0) {
     parts.push(
-      `Files the user gave every agent. Read them with your own tools; they may be pictures or documents:\n${listed(shared)}`
+      `Files the user gave every agent. Read them with your own tools; they may be pictures or documents:\n${bulletList(shared)}`
     )
   }
   if (context.trim() !== '') {
     parts.push(`Only for you; the other agents do not see this:\n${context.trim()}`)
   }
-  if (own.length > 0) parts.push(`Files only you were given:\n${listed(own)}`)
+  if (own.length > 0) parts.push(`Files only you were given:\n${bulletList(own)}`)
   return parts.join('\n\n')
 }

@@ -13,16 +13,16 @@ interface Waiting {
 /** JSON-RPC with a CLI, as an agent's road uses it; the tests give their own. */
 export interface Rpc {
   /** Asks the CLI and waits for its answer; a timeout of 0 waits as long as it takes. */
-  request(method: string, params: unknown, timeout?: number): Promise<unknown>
+  sendRequest(method: string, params: unknown, timeout?: number): Promise<unknown>
   /** Tells the CLI something that needs no answer. */
-  notify(method: string, params?: unknown): void
+  sendNotification(method: string, params?: unknown): void
   /** Hears what the CLI tells unasked. */
   onNotification(listener: (method: string, params: unknown) => void): void
   /** Answers what the CLI asks; what `answer` throws goes back as an error. */
   onRequest(answer: (method: string, params: unknown) => unknown): void
   /** Hears the end of the CLI, with why it ended. */
-  onEnd(listener: (error: Error) => void): void
-  close(): void
+  onConnectionEnd(listener: (error: Error) => void): void
+  closeConnection(): void
 }
 
 /**
@@ -70,14 +70,16 @@ export class JsonLines implements Rpc {
     private readonly versioned: boolean
   ) {
     child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => this.read(chunk))
+    child.stdout.on('data', (chunk: string) => this.readOutput(chunk))
     // A CLI that stops while the app writes to it ends as any stop does, below.
     child.stdin.on('error', () => {})
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk: string) => (this.errors = (this.errors + chunk).slice(-4_000)))
-    child.on('error', (error) => this.end(error))
+    child.on('error', (error) => this.endConnection(error))
     child.on('close', () =>
-      this.end(new Error(failureLine(this.errors) ?? 'The CLI stopped before it answered.'))
+      this.endConnection(
+        new Error(failureLine(this.errors) ?? 'The CLI stopped before it answered.')
+      )
     )
   }
 
@@ -100,7 +102,7 @@ export class JsonLines implements Rpc {
   }
 
   /** Asks the CLI and waits for its answer. An answer with an error rejects with the CLI's message. */
-  request(method: string, params: unknown, timeout = 30_000): Promise<unknown> {
+  sendRequest(method: string, params: unknown, timeout = 30_000): Promise<unknown> {
     if (this.ended) return Promise.reject(this.ended)
     const id = ++this.next
     return new Promise((resolve, reject) => {
@@ -121,13 +123,13 @@ export class JsonLines implements Rpc {
           reject(error)
         }
       })
-      this.write({ id, method, params })
+      this.writeMessage({ id, method, params })
     })
   }
 
   /** Tells the CLI something that needs no answer. */
-  notify(method: string, params?: unknown): void {
-    this.write(params === undefined ? { method } : { method, params })
+  sendNotification(method: string, params?: unknown): void {
+    this.writeMessage(params === undefined ? { method } : { method, params })
   }
 
   onNotification(listener: (method: string, params: unknown) => void): void {
@@ -138,34 +140,34 @@ export class JsonLines implements Rpc {
     this.answer = answer
   }
 
-  onEnd(listener: (error: Error) => void): void {
+  onConnectionEnd(listener: (error: Error) => void): void {
     if (this.ended) listener(this.ended)
     else this.endings.push(listener)
   }
 
-  close(): void {
+  closeConnection(): void {
     this.child.stdin.end()
     this.child.kill()
   }
 
-  private write(message: Record<string, unknown>): void {
+  private writeMessage(message: Record<string, unknown>): void {
     // A CLI that has stopped reads nothing more.
     if (!this.child.stdin.writable) return
     const full = this.versioned ? { jsonrpc: '2.0', ...message } : message
     this.child.stdin.write(JSON.stringify(full) + '\n')
   }
 
-  private read(chunk: string): void {
+  private readOutput(chunk: string): void {
     this.buffer += chunk
     let end: number
     while ((end = this.buffer.indexOf('\n')) >= 0) {
       const line = this.buffer.slice(0, end).trim()
       this.buffer = this.buffer.slice(end + 1)
-      if (line !== '') this.receive(line)
+      if (line !== '') this.receiveLine(line)
     }
   }
 
-  private receive(line: string): void {
+  private receiveLine(line: string): void {
     let message: {
       id?: unknown
       method?: unknown
@@ -188,9 +190,9 @@ export class JsonLines implements Rpc {
       Promise.resolve()
         .then(() => this.answer(method, message.params))
         .then(
-          (result) => this.write({ id, result: result ?? null }),
+          (result) => this.writeMessage({ id, result: result ?? null }),
           (error: unknown) =>
-            this.write({
+            this.writeMessage({
               id,
               error: {
                 code: -32601,
@@ -208,7 +210,7 @@ export class JsonLines implements Rpc {
     } else waiting.resolve(message.result)
   }
 
-  private end(error: Error): void {
+  private endConnection(error: Error): void {
     if (this.ended !== undefined) return
     this.ended = error
     for (const waiting of this.waiting.values()) waiting.reject(error)

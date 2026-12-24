@@ -1,16 +1,16 @@
 import type { ModelOption, Usage, UsageWindow } from '../../../shared/api'
 import type { Located } from '../agents'
 import { flagValues } from '../help-values'
-import { readHelp, run } from '../run'
+import { readHelp, runCli } from '../run'
 import {
-  collect,
+  collectCatalogParts,
   isoTime,
-  list,
-  modesOf,
-  number,
-  object,
-  percent,
-  text,
+  asList,
+  modesFromFlag,
+  asNumber,
+  asObject,
+  clampPercent,
+  asText,
   type Catalog
 } from './collect'
 
@@ -61,19 +61,21 @@ export function agyModels(output: string, efforts: string[] = []): ModelOption[]
 
 /** Reads `agy usage --json`: each group of models has its limits, by how much is left. */
 export function agyUsage(output: string): Usage {
-  const data = object(object(object(JSON.parse(output)).command).data)
+  const data = asObject(asObject(asObject(JSON.parse(output)).command).data)
   const windows: UsageWindow[] = []
-  for (const item of list(data.groups)) {
-    const group = object(item)
-    for (const one of list(group.buckets)) {
-      const bucket = object(one)
-      const left = number(bucket.remaining_fraction)
+  for (const item of asList(data.groups)) {
+    const group = asObject(item)
+    for (const one of asList(group.buckets)) {
+      const bucket = asObject(one)
+      const left = asNumber(bucket.remaining_fraction)
       if (left === undefined) continue
-      const name = [text(group.name), text(bucket.window) ?? text(bucket.name)].filter(Boolean)
+      const name = [asText(group.name), asText(bucket.window) ?? asText(bucket.name)].filter(
+        Boolean
+      )
       const resetsAt = isoTime(bucket.reset_time)
       windows.push({
         label: name.join(' · '),
-        usedPercent: percent((1 - left) * 100),
+        usedPercent: clampPercent((1 - left) * 100),
         ...(resetsAt ? { resetsAt } : {})
       })
     }
@@ -86,11 +88,11 @@ export function readAgy(located: Located): Promise<Catalog> {
   const help = readHelp(located)
   // Without its help, the models still come, each effort as a model of its own.
   const efforts = help.then((text) => flagValues(text, '--effort')).catch(() => [])
-  return collect({
-    models: Promise.all([run(located, ['models']), efforts]).then(([output, names]) =>
+  return collectCatalogParts({
+    models: Promise.all([runCli(located, ['models']), efforts]).then(([output, names]) =>
       agyModels(output, names)
     ),
-    modes: help.then((text) => modesOf(flagValues(text, '--mode'), '--mode')),
-    usage: run(located, ['usage', '--json']).then(agyUsage)
+    modes: help.then((text) => modesFromFlag(flagValues(text, '--mode'), '--mode')),
+    usage: runCli(located, ['usage', '--json']).then(agyUsage)
   })
 }

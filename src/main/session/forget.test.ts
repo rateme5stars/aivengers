@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fakeRpc } from './test/fake-rpc'
 import {
-  forget,
+  forgetConversation,
   forgetAgy,
   forgetClaude,
   forgetCodex,
@@ -23,11 +23,11 @@ describe('isConversationId', () => {
 
 describe('forget', () => {
   it('passes on no id that is not one', async () => {
-    await expect(forget('agy', '--older-than', '/w')).rejects.toThrow('is not the id')
+    await expect(forgetConversation('agy', '--older-than', '/w')).rejects.toThrow('is not the id')
   })
 
   it('says when the CLI is gone', async () => {
-    await expect(forget('codex', ID, '/w', async () => new Map())).rejects.toThrow(
+    await expect(forgetConversation('codex', ID, '/w', async () => new Map())).rejects.toThrow(
       'the “codex” command is not installed.'
     )
   })

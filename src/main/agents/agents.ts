@@ -18,7 +18,11 @@ export type ReadPath = (place: Place) => Promise<string | undefined>
 const readUserPath: ReadPath = (place) =>
   place.platform === 'win32' ? readRegistryPath(place.env) : readShellPath()
 
-const here = (): Place => ({ platform: process.platform, home: homedir(), env: process.env })
+const thisComputer = (): Place => ({
+  platform: process.platform,
+  home: homedir(),
+  env: process.env
+})
 
 /** An installed CLI: its file, and the environment to run it in. */
 export interface Located {
@@ -29,7 +33,7 @@ export interface Located {
 
 /** Each agent with its CLI, or undefined where it is not installed. Asked anew each time. */
 export async function locateAgents(
-  place: Place = here(),
+  place: Place = thisComputer(),
   readPath: ReadPath = readUserPath
 ): Promise<Map<string, Located | undefined>> {
   const separator = place.platform === 'win32' ? ';' : ':'
@@ -48,7 +52,7 @@ export async function locateAgents(
 
 /** The agents, and whether the CLI of each one is installed. */
 export async function listAgents(
-  place: Place = here(),
+  place: Place = thisComputer(),
   readPath: ReadPath = readUserPath
 ): Promise<AgentRef[]> {
   const located = await locateAgents(place, readPath)
