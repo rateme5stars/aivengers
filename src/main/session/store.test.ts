@@ -49,6 +49,18 @@ describe('SessionStore', () => {
     )
   })
 
+  it('keeps what the user answered on the whiteboard with the session', async () => {
+    const answeredRounds = [
+      [{ question: 'Who buys the tea?', askedBy: ['Planner'], answer: 'Tea lovers.' }]
+    ]
+    const store = new SessionStore(join(folder, 'sessions'))
+    store.saveSession({ ...saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'), answeredRounds })
+    store.writePending()
+
+    const read = await new SessionStore(join(folder, 'sessions')).readSession(ID_1)
+    expect(read?.answeredRounds).toEqual(answeredRounds)
+  })
+
   it('writes the changes that come together once, a moment later', async () => {
     vi.useFakeTimers()
     const dir = join(folder, 'sessions')

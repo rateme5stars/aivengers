@@ -50,6 +50,8 @@ export function readEveryAgentQuestions(replies: ReadonlyMap<string, string>): A
 /** One question for the user, after the questions that ask the same were merged. */
 export interface MergedQuestion {
   text: string
+  /** The answers the secretary suggests, for the user to pick one with a click; none when absent. */
+  suggestedAnswers?: string[]
   /** The ids of the questions it stands for. */
   sources: string[]
   /** The agents that asked it, in the order of the session; the app works it out from `sources`. */
@@ -60,17 +62,19 @@ export interface MergedQuestion {
 export interface MergedDraft {
   text: string
   sources: string[]
+  suggestedAnswers?: string[]
 }
 
 /**
  * Checks what the secretary handed in against the questions the agents asked:
- * every question must be in exactly one item, and no item may be empty or
- * name a question nobody asked. Gives the merged questions, or what is wrong,
+ * every question must be in exactly one item, and no item may be empty,
+ * name a question nobody asked, or suggest more than `maxSuggested` answers. Gives the merged questions, or what is wrong,
  * in words the secretary can act on.
  */
 export function checkMergedQuestions(
   asked: AskedQuestion[],
-  drafts: MergedDraft[]
+  drafts: MergedDraft[],
+  maxSuggested = 3
 ): { merged: MergedQuestion[] } | { problems: string[] } {
   const known = new Map(asked.map((question) => [question.id, question]))
   const problems: string[] = []
@@ -79,6 +83,15 @@ export function checkMergedQuestions(
     const item = `Item ${index + 1}`
     if (draft.text.trim() === '') problems.push(`${item} has no text.`)
     if (draft.sources.length === 0) problems.push(`${item} names no source id.`)
+    const suggested = draft.suggestedAnswers ?? []
+    if (suggested.length > maxSuggested) {
+      problems.push(
+        `${item} has ${suggested.length} suggested answers: give ${maxSuggested} at most.`
+      )
+    }
+    if (suggested.some((answer) => answer.trim() === '')) {
+      problems.push(`${item} has an empty suggested answer.`)
+    }
     for (const id of draft.sources) {
       if (!known.has(id)) problems.push(`${item} names "${id}", which is not an id of the list.`)
       else uses.set(id, (uses.get(id) ?? 0) + 1)
@@ -96,13 +109,25 @@ export function checkMergedQuestions(
   return {
     merged: drafts.map((draft) => {
       const agents = new Set(draft.sources.map((id) => known.get(id)!.agent))
+      // The same suggestion twice is shown once.
+      const suggested = [...new Set((draft.suggestedAnswers ?? []).map((answer) => answer.trim()))]
       return {
         text: draft.text.trim(),
+        ...(suggested.length > 0 ? { suggestedAnswers: suggested } : {}),
         sources: [...draft.sources],
         askedBy: order.filter((agent) => agents.has(agent))
       }
     })
   }
+}
+
+/**
+ * The questions in the order the user reads them: the one most agents asked
+ * first. Those asked by as many agents keep the order they came in.
+ */
+export function sortByAgentCount(questions: MergedQuestion[]): MergedQuestion[] {
+  // A sort keeps the order of what compares equal.
+  return [...questions].sort((one, other) => other.askedBy.length - one.askedBy.length)
 }
 
 /** The questions as they are when nobody merged them: each alone, asked by its agent. */

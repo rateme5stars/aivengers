@@ -1,3 +1,4 @@
+import type { QuestionsForUser } from '../../shared/api'
 import type { ModeFence } from '../fence/rules'
 import type { TurnEnd } from '../session/live'
 import type { AgentTool } from '../tools/server'
@@ -58,4 +59,17 @@ export interface Mode {
    * among them, and the end of its turn does not bring this moment.
    */
   messagesAfterEveryAgentTurn(lastReplies: ReadonlyMap<string, string>): AgentMessage[]
+  /** The questions of the agents that wait for the user; undefined while none do. */
+  questionsForUser(): QuestionsForUser | undefined
+  /**
+   * Keeps what the user wrote so far for the questions that wait, without
+   * sending it. Nothing is kept when no question waits.
+   */
+  keepDraftAnswers(answers: string[]): void
+  /**
+   * The messages to send when the user answered the questions that wait: one
+   * answer for each, in their order, an empty one for a question left without
+   * an answer. Throws when no question waits, or the answers do not match.
+   */
+  messagesAfterUserAnswers(answers: string[]): AgentMessage[]
 }

@@ -121,9 +121,15 @@ export interface CodexWays {
   tools?: AgentToolsServer
 }
 
-/** The app's tools, beside the user's own servers, over HTTP. */
+/**
+ * The app's tools, beside the user's own servers, over HTTP. They are
+ * approved beforehand: Codex would ask before each call, and inside its
+ * sandbox, where it is never asked, it would refuse the call instead.
+ */
 export function codexTools(tools: AgentToolsServer): Record<string, unknown> {
-  return { mcp_servers: { [tools.name]: { url: tools.url } } }
+  return {
+    mcp_servers: { [tools.name]: { url: tools.url, default_tools_approval_mode: 'approve' } }
+  }
 }
 
 /** One turn that runs: what ends it. */

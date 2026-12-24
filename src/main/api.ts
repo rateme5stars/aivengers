@@ -5,9 +5,12 @@ import { join } from 'path'
 import {
   API_METHODS,
   channelOf,
+  QUESTIONS_CHANNEL,
   SNAPSHOT_CHANNEL,
   type AgentView,
+  type AnsweredQuestion,
   type Api,
+  type QuestionsForUser,
   type Session,
   type SessionSnapshot,
   type StartRequest
@@ -17,7 +20,7 @@ import { readCatalog } from './agents/catalog/catalog'
 import { sandboxTool } from './fence/machine'
 import { emptyFolder, folderContents, listFolder, neverEmptied } from './folders'
 import { GreenfieldDiscuss } from './modes/greenfield-discuss/greenfield-discuss'
-import type { SessionBrief } from './modes/mode'
+import type { Mode, SessionBrief } from './modes/mode'
 import { Orchestrator } from './orchestrator/orchestrator'
 import { forgetConversation } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
@@ -25,11 +28,19 @@ import { startSession } from './session/start'
 import type { SessionStore } from './session/store'
 import { agentFolders, copyUploads, SHARED } from './session/uploads'
 import type { RecentProjects } from './projects'
+import { Whiteboard } from './whiteboard/whiteboard'
 
 /** Sends a new snapshot of the session to the window. */
 function publishSnapshot(snapshot: SessionSnapshot): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send(SNAPSHOT_CHANNEL, snapshot)
+  }
+}
+
+/** Tells the window which questions of a session wait for the user; null when none do. */
+function publishQuestions(session: string, questions: QuestionsForUser | null): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send(QUESTIONS_CHANNEL, session, questions)
   }
 }
 
@@ -39,10 +50,14 @@ const errorMessage = (error: unknown): string =>
 /**
  * A session that runs. `run` is the side of the CLIs: what a CLI asks the
  * user, and the user's answer, go straight to it. `lead` is given `run`, and
- * all that is said to an agent goes through it.
+ * all that is said to an agent goes through it. `mode` holds what the agents
+ * ask the user about the project.
  */
 interface Running {
   session: Session
+  mode: Mode
+  /** The whiteboard of the session: one, whatever the mode. */
+  whiteboard: Whiteboard
   run: LiveSession
   lead: Orchestrator
 }
@@ -119,15 +134,43 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
    * Runs a session: each change goes to the window, and is kept. The session
    * of its project that runs, if one does, ends first.
    */
-  function begin(session: Session, kept?: Record<string, AgentView>): Running {
+  function begin(
+    session: Session,
+    kept?: Record<string, AgentView>,
+    keptRounds?: AnsweredQuestion[][],
+    keptQuestions?: QuestionsForUser
+  ): Running {
     for (const [id, live] of [...lives]) {
       if (id === session.id || live.session.project.path === session.project.path) end(id)
     }
-    const keep = (snapshot: SessionSnapshot): void =>
-      store.saveSession({ session, agents: snapshot.agents, updatedAt: new Date().toISOString() })
+    // The whiteboard and the questions that wait are kept with the session: what the user
+    // answered, and what the user wrote and did not send, are there after a restart.
+    const keep = (snapshot: SessionSnapshot): void => {
+      const waitingQuestions = mode.questionsForUser()
+      store.saveSession({
+        session,
+        agents: snapshot.agents,
+        answeredRounds: whiteboard.readAnsweredRounds(),
+        ...(waitingQuestions === undefined ? {} : { waitingQuestions }),
+        updatedAt: new Date().toISOString()
+      })
+    }
     // Greenfield Discuss is the only mode for now: it says what the fence lets the agents do, and what is said.
-    const mode = new GreenfieldDiscuss(session.secretary?.name)
-    const run = new LiveSession(
+    const whiteboard: Whiteboard = new Whiteboard(session.goal, keptRounds, () =>
+      keep(run.snapshot())
+    )
+    const mode: GreenfieldDiscuss = new GreenfieldDiscuss({
+      agents: session.agents.map((agent) => agent.name),
+      whiteboard,
+      ...(session.secretary === undefined ? {} : { secretary: session.secretary.name }),
+      ...(keptQuestions === undefined ? {} : { keptQuestions }),
+      onQuestionsChange: (questions) => {
+        publishQuestions(session.id, questions ?? null)
+        keep(run.snapshot())
+      },
+      onDraftChange: () => keep(run.snapshot())
+    })
+    const run: LiveSession = new LiveSession(
       session,
       (snapshot) => {
         publishSnapshot(snapshot)
@@ -143,7 +186,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       ),
       kept
     )
-    const live: Running = { session, run, lead: new Orchestrator(run, mode) }
+    const live: Running = { session, mode, whiteboard, run, lead: new Orchestrator(run, mode) }
     lives.set(session.id, live)
     keep(run.snapshot())
     return live
@@ -284,6 +327,11 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     answerPermission: async (session, agent, id, allow) =>
       running(session).run.answerPermission(agent, id, allow),
     sessionSnapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
+    sessionWhiteboard: async (session) => lives.get(session)?.whiteboard.readAsView() ?? null,
+    sessionQuestions: async (session) => lives.get(session)?.mode.questionsForUser() ?? null,
+    keepDraftAnswers: async (session, answers) =>
+      lives.get(session)?.mode.keepDraftAnswers(answers),
+    answerQuestions: async (session, answers) => running(session).lead.sendUserAnswers(answers),
     closeSession: async (session) => end(session),
     listSessions: (project) => store.listSessions(project),
     async openSession(id) {
@@ -295,7 +343,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         () => false
       )
       if (!there) throw new Error(`The folder of the project is not there: ${folder}`)
-      begin(saved.session, saved.agents)
+      begin(saved.session, saved.agents, saved.answeredRounds, saved.waitingQuestions)
       return saved.session
     },
     async renameSession(id, title) {

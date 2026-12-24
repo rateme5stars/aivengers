@@ -3,6 +3,7 @@ import {
   checkMergedQuestions,
   readAgentQuestions,
   readEveryAgentQuestions,
+  sortByAgentCount,
   unmergedQuestions,
   type AskedQuestion
 } from './questions'
@@ -72,6 +73,20 @@ const ASKED: AskedQuestion[] = [
   { id: 'Builder#1', agent: 'Builder', text: 'Who are the buyers?' }
 ]
 
+describe('sortByAgentCount', () => {
+  it('puts the question most agents asked first, and keeps the order of the others', () => {
+    const one = { text: 'A?', sources: ['Planner#1'], askedBy: ['Planner'] }
+    const three = { text: 'B?', sources: [], askedBy: ['Planner', 'Critic', 'Builder'] }
+    const alsoOne = { text: 'C?', sources: ['Critic#2'], askedBy: ['Critic'] }
+    const two = { text: 'D?', sources: [], askedBy: ['Critic', 'Builder'] }
+    const given = [one, three, alsoOne, two]
+
+    expect(sortByAgentCount(given)).toEqual([three, two, one, alsoOne])
+    // The list given is left as it was.
+    expect(given).toEqual([one, three, alsoOne, two])
+  })
+})
+
 describe('checkMergedQuestions', () => {
   it('takes a list where every question is in exactly one item, and works out who asked', () => {
     const checked = checkMergedQuestions(ASKED, [
@@ -88,6 +103,32 @@ describe('checkMergedQuestions', () => {
           sources: ['Builder#1', 'Planner#1'],
           askedBy: ['Planner', 'Builder']
         }
+      ]
+    })
+  })
+
+  it('keeps the answers the secretary suggests, each once, and refuses too many or an empty one', () => {
+    const taken = checkMergedQuestions(ASKED, [
+      {
+        text: 'Is it sold abroad?',
+        sources: ['Critic#1'],
+        suggestedAnswers: [' Yes. ', 'No.', 'Yes.']
+      },
+      { text: 'Who buys the tea?', sources: ['Builder#1', 'Planner#1'], suggestedAnswers: [] }
+    ])
+    expect(taken).toMatchObject({
+      merged: [{ text: 'Is it sold abroad?', suggestedAnswers: ['Yes.', 'No.'] }, {}]
+    })
+    expect('merged' in taken && taken.merged[1]).not.toHaveProperty('suggestedAnswers')
+
+    const refused = checkMergedQuestions(ASKED, [
+      { text: 'Is it sold abroad?', sources: ['Critic#1'], suggestedAnswers: ['A', 'B', 'C', 'D'] },
+      { text: 'Who buys the tea?', sources: ['Builder#1', 'Planner#1'], suggestedAnswers: [' '] }
+    ])
+    expect(refused).toEqual({
+      problems: [
+        'Item 1 has 4 suggested answers: give 3 at most.',
+        'Item 2 has an empty suggested answer.'
       ]
     })
   })

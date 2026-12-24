@@ -69,8 +69,10 @@ app.whenReady().then(() => {
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
   // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
+  // Zoom is left to the menu: without it the library stops Cmd/Ctrl + Minus
+  // but not Cmd/Ctrl + =, so the window could grow and never shrink back.
   app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+    optimizer.watchWindowShortcuts(window, { zoom: true })
   })
 
   const recent = new RecentProjects(join(dataDir, 'projects.json'))

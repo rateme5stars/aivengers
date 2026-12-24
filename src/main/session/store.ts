@@ -2,7 +2,13 @@ import { createHash } from 'crypto'
 import { mkdirSync, renameSync, writeFileSync } from 'fs'
 import { readdir, readFile, rm, rmdir } from 'fs/promises'
 import { join } from 'path'
-import type { AgentView, Session, SessionInfo } from '../../shared/api'
+import type {
+  AgentView,
+  AnsweredQuestion,
+  QuestionsForUser,
+  Session,
+  SessionInfo
+} from '../../shared/api'
 
 // Where the sessions are kept: in the app's own data folder, a folder for each
 // project and in it one for each session:
@@ -17,6 +23,13 @@ import type { AgentView, Session, SessionInfo } from '../../shared/api'
 export interface Saved {
   session: Session
   agents: Record<string, AgentView>
+  /**
+   * What is on the whiteboard beside the goal: the questions the user
+   * answered, round by round. Absent in a session kept before it had one.
+   */
+  answeredRounds?: AnsweredQuestion[][]
+  /** The questions that wait for the user, with what the user wrote and did not send. */
+  waitingQuestions?: QuestionsForUser
   updatedAt: string
 }
 

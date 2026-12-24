@@ -15,8 +15,10 @@ import { basename, dirname, join } from 'node:path'
 // - the first message, when the goal says "with questions", gets two questions for the user
 //   in the form the app reads;
 // - one that starts "You are the secretary" merges the questions it lists that have the same
-//   words, and hands them in with the app's tool: first without the last one, which the app
+//   words, suggests "Yes." and "No." for one that starts with "Is", and hands them in with the app's tool: first without the last one, which the app
 //   refuses, then all of them; it notes what the tool answered each time;
+// - one that starts "The user has answered" reads the whiteboard with the app's tool, notes
+//   each line of it that is an answer, and has no question left;
 // - the first after the conversation is resumed gets "I go on with our conversation.";
 // - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed:
 //   inside the app's fence the project is read-only, and it says the file was not made;
@@ -83,7 +85,9 @@ async function callAppTool(
 }
 
 /** The questions a message of the app lists for the secretary, merged where the words are the same. */
-function mergeListed(message: string): { text: string; sources: string[] }[] {
+function mergeListed(
+  message: string
+): { text: string; sources: string[]; suggested_answers?: string[] }[] {
   const block = message.split('<questions>\n')[1]?.split('\n</questions>')[0] ?? ''
   const merged = new Map<string, string[]>()
   for (const line of block.split('\n')) {
@@ -91,7 +95,12 @@ function mergeListed(message: string): { text: string; sources: string[] }[] {
     if (id === undefined) continue
     merged.set(text, [...(merged.get(text) ?? []), id])
   }
-  return [...merged].map(([text, sources]) => ({ text, sources }))
+  // A question answered by yes or no gets the two as answers to pick from.
+  return [...merged].map(([text, sources]) => ({
+    text,
+    sources,
+    ...(/^Is /.test(text) ? { suggested_answers: ['Yes.', 'No.'] } : {})
+  }))
 }
 
 /** One JSON-RPC message, in either way. */
@@ -178,6 +187,14 @@ function acp(): void {
     }
   })
 
+  /** Notes the tool servers the app gave with a conversation, new or resumed, and keeps where the app's are. */
+  function noteAppTools(servers: unknown): void {
+    for (const server of (servers ?? []) as { name?: string; type?: string; url?: string }[]) {
+      note(`mcp ${server.name} ${server.type}`)
+      if (server.name === 'aivengers') appTools = server.url
+    }
+  }
+
   async function prompt(message: string, end: (stopReason: string) => void): Promise<void> {
     turns += 1
     // The turn ends only when the app stops it: `session/cancel` ends it.
@@ -229,6 +246,16 @@ function acp(): void {
         }
       }
       say('Done.')
+    } else if (/^The user has answered/.test(message)) {
+      if (appTools === undefined) {
+        note('whiteboard no tools')
+      } else {
+        const board = await callAppTool(appTools, 'read_whiteboard', {})
+        for (const line of board.text.split('\n')) {
+          if (line.startsWith('Answer: ')) note(`whiteboard ${line}`)
+        }
+      }
+      say('No ', 'questions.')
     } else if (turns === 1 && !resumed && /with questions/.test(message)) {
       say('Questions for the user:\n', '1. Who buys the tea?\n', '2. Is it sold abroad?')
     } else if (/^read \//.test(message)) {
@@ -261,19 +288,13 @@ function acp(): void {
       case 'session/new':
         id = `fake-${process.pid}`
         note(`new ${id}`)
-        for (const server of (params.mcpServers ?? []) as {
-          name?: string
-          type?: string
-          url?: string
-        }[]) {
-          note(`mcp ${server.name} ${server.type}`)
-          if (server.name === 'aivengers') appTools = server.url
-        }
+        noteAppTools(params.mcpServers)
         return reply({ sessionId: id, ...opened() })
       case 'session/resume':
         id = String(params.sessionId)
         resumed = true
         note(`resume ${id}`)
+        noteAppTools(params.mcpServers)
         return reply(opened())
       case 'session/set_model':
         note(`model ${params.modelId}`)

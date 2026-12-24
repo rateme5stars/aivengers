@@ -2,10 +2,12 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   API_METHODS,
   channelOf,
+  QUESTIONS_CHANNEL,
   SNAPSHOT_CHANNEL,
   type Api,
   type ApiEvents,
   type ApiLocal,
+  type QuestionsForUser,
   type SessionSnapshot
 } from '../shared/api'
 
@@ -25,6 +27,15 @@ const events: ApiEvents = {
       listener(snapshot)
     ipcRenderer.on(SNAPSHOT_CHANNEL, handler)
     return () => ipcRenderer.removeListener(SNAPSHOT_CHANNEL, handler)
+  },
+  onQuestions(listener) {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      session: string,
+      questions: QuestionsForUser | null
+    ): void => listener(session, questions)
+    ipcRenderer.on(QUESTIONS_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(QUESTIONS_CHANNEL, handler)
   }
 }
 

@@ -236,7 +236,9 @@ describe('Codex inside the fence', () => {
     expect(
       codexTools({ name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc', tools: ['rules'] })
     ).toEqual({
-      mcp_servers: { aivengers: { url: 'http://127.0.0.1:4000/mcp/abc' } }
+      mcp_servers: {
+        aivengers: { url: 'http://127.0.0.1:4000/mcp/abc', default_tools_approval_mode: 'approve' }
+      }
     })
     expect(codexConfig('')).toBeUndefined()
   })

@@ -1,12 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
-import { EllipsisVertical, LoaderCircle, MessagesSquare, Square } from 'lucide-react'
-import type { AgentCatalog, Project, Session, SessionSnapshot } from '@shared/api'
+import {
+  CircleHelp,
+  ClipboardList,
+  EllipsisVertical,
+  LoaderCircle,
+  MessagesSquare,
+  Square
+} from 'lucide-react'
+import { toast } from 'sonner'
+import type {
+  AgentCatalog,
+  Project,
+  QuestionsForUser,
+  Session,
+  SessionSnapshot,
+  WhiteboardView
+} from '@shared/api'
 import { AgentLogo } from '@/components/agent-logo'
 import { AppLogo } from '@/components/app-logo'
 import { AgentChat } from '@/components/session/agent-chat'
 import { Discussion } from '@/components/session/discussion'
 import { PermissionDialog } from '@/components/session/permission-dialog'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { QuestionsPanel } from '@/components/session/questions-panel'
+import { WhiteboardPanel } from '@/components/session/whiteboard-panel'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -35,6 +51,13 @@ import { errorText } from '@/lib/errors'
 import type { Theme } from '@/lib/theme'
 
 const PANEL = 'mt-0 flex min-h-0 min-w-0 flex-1 flex-col'
+
+/** The view of the questions that wait for the user. No agent has this name: a name starts with no space. */
+const QUESTIONS_TAB = ' questions'
+/** How long after the last key what the user writes for the questions is kept. */
+const DRAFT_WAIT_MS = 400
+/** The view of the whiteboard, named the same way. */
+const WHITEBOARD_TAB = ' whiteboard'
 
 /** The foot of the sidebar: the app and the project, with a menu for how the window looks. */
 function SessionFooter({ project }: { project: Project }): React.JSX.Element {
@@ -166,9 +189,55 @@ export function SessionScreen({
 }): React.JSX.Element {
   const [snapshot, setSnapshot] = useState(() => initialSnapshot(session))
   const catalogs = useCatalogs(first, session, snapshot)
-  /** "discussion", or the name of the agent whose side shows. */
+  /** "discussion", "questions", or the name of the agent whose side shows. */
   const [tab, setTab] = useState('discussion')
-  const [problem, setProblem] = useState<string>()
+  /** The questions of the agents that wait for the user; null when none do. */
+  const [questions, setQuestions] = useState<QuestionsForUser | null>(null)
+  /** What the user wrote so far for them: kept while another view shows. */
+  const [answers, setAnswers] = useState<string[]>([])
+  const [sending, setSending] = useState(false)
+  /** What is on the whiteboard; before it is read, the goal alone. */
+  const [board, setBoard] = useState<WhiteboardView>({ goal: session.goal, rounds: [] })
+  const onBoard = tab === WHITEBOARD_TAB
+
+  // Read when its view opens, and again when the questions that wait change:
+  // the answers of the user have just gone on it.
+  useEffect(() => {
+    if (!onBoard) return
+    let current = true
+    void window.api.sessionWhiteboard(session.id).then((next) => {
+      if (current && next !== null) setBoard(next)
+    })
+    return () => {
+      current = false
+    }
+  }, [session.id, onBoard, questions])
+
+  useEffect(() => {
+    /** New questions show at once unless the user is with an agent. */
+    const takeQuestions = (next: QuestionsForUser | null): void => {
+      setQuestions((now) => {
+        // What was written and not sent before the session was closed comes back.
+        if (next?.round !== now?.round) setAnswers(next?.draftAnswers ?? [])
+        return next
+      })
+      setTab((now) =>
+        next !== null && now === 'discussion'
+          ? QUESTIONS_TAB
+          : next === null && now === QUESTIONS_TAB
+            ? 'discussion'
+            : now
+      )
+    }
+    const stop = window.api.onQuestions((id, next) => {
+      if (id === session.id) takeQuestions(next)
+    })
+    // What waited before the screen listened.
+    void window.api.sessionQuestions(session.id).then((next) => {
+      if (next !== null) takeQuestions(next)
+    })
+    return stop
+  }, [session.id])
 
   useEffect(() => {
     const stop = window.api.onSnapshot((next) => setSnapshot((now) => newerSnapshot(now, next)))
@@ -179,15 +248,44 @@ export function SessionScreen({
     return stop
   }, [session.id])
 
-  /** Runs a request; what goes wrong shows above the panel. */
+  /** Runs a request; what goes wrong shows in a notice, for a moment. */
   function runRequest(request: Promise<unknown>): void {
-    setProblem(undefined)
-    request.catch((error) => setProblem(errorText(error)))
+    request.catch((error) => toast.error(errorText(error)))
+  }
+
+  // What the user writes is kept a moment after the last key, so that it is
+  // there when the session opens again.
+  const round = questions?.round
+  useEffect(() => {
+    if (round === undefined || answers.every((answer) => answer === '')) return
+    const timer = setTimeout(
+      () => void window.api.keepDraftAnswers(session.id, answers).catch(() => undefined),
+      DRAFT_WAIT_MS
+    )
+    return () => clearTimeout(timer)
+  }, [session.id, round, answers])
+
+  /** Sends the answers to the agents; they stay on the screen when they could not go. */
+  function sendAnswers(): void {
+    if (questions === null) return
+    setSending(true)
+    window.api
+      .answerQuestions(
+        session.id,
+        questions.questions.map((_, index) => answers[index] ?? '')
+      )
+      .catch((error) => toast.error(errorText(error)))
+      .finally(() => setSending(false))
   }
 
   function closeSession(): void {
+    // What was written in the last moment is kept before the session ends.
+    const draft =
+      questions === null
+        ? Promise.resolve()
+        : window.api.keepDraftAnswers(session.id, answers).catch(() => undefined)
     // The window leaves the session even when its agents could not be stopped cleanly.
-    void window.api.closeSession(session.id).finally(onClose)
+    void draft.then(() => window.api.closeSession(session.id)).finally(onClose)
   }
 
   // The secretary is in sight once it has started.
@@ -233,6 +331,31 @@ export function SessionScreen({
                       <span>Discussion</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      tooltip="Whiteboard"
+                      isActive={onBoard}
+                      aria-current={onBoard ? 'page' : undefined}
+                      onClick={() => setTab(WHITEBOARD_TAB)}
+                    >
+                      <ClipboardList />
+                      <span>Whiteboard</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                  {questions !== null && (
+                    <SidebarMenuItem>
+                      <SidebarMenuButton
+                        tooltip="Questions for you"
+                        isActive={tab === QUESTIONS_TAB}
+                        aria-current={tab === QUESTIONS_TAB ? 'page' : undefined}
+                        onClick={() => setTab(QUESTIONS_TAB)}
+                      >
+                        <CircleHelp />
+                        <span>Questions</span>
+                      </SidebarMenuButton>
+                      <SidebarMenuBadge>{questions.questions.length}</SidebarMenuBadge>
+                    </SidebarMenuItem>
+                  )}
                   {inSight.map((agent) => {
                     const status = snapshot.agents[agent.name]?.status ?? 'waiting'
                     return (
@@ -270,12 +393,18 @@ export function SessionScreen({
         </Sidebar>
 
         <main className={PANEL}>
-          {problem !== undefined && (
-            <Alert variant="destructive" className="m-4 mb-0 w-auto">
-              <AlertDescription>{problem}</AlertDescription>
-            </Alert>
-          )}
-          {side === undefined ? (
+          {tab === QUESTIONS_TAB && questions !== null ? (
+            <QuestionsPanel
+              questions={questions}
+              agents={session.agents}
+              answers={answers}
+              onChange={setAnswers}
+              onSend={sendAnswers}
+              sending={sending}
+            />
+          ) : onBoard ? (
+            <WhiteboardPanel board={board} agents={session.agents} />
+          ) : side === undefined ? (
             <Discussion
               messages={[
                 {

@@ -79,7 +79,12 @@ function running(): {
     messagesAfterEveryAgentTurn: (lastReplies) => {
       told.push(`all: ${[...lastReplies].map(([agent, reply]) => `${agent}=${reply}`).join(' | ')}`)
       return next.afterEveryAgentTurn.splice(0)
-    }
+    },
+    questionsForUser: () => undefined,
+    keepDraftAnswers: () => {},
+    // To every agent: what the user answered, on one line.
+    messagesAfterUserAnswers: (answers) =>
+      SESSION.agents.map((agent) => ({ agent: agent.name, text: `answers: ${answers.join(', ')}` }))
   }
   const lead = new Orchestrator(live, mode)
   const finishTurn = async (agent: string, error?: string): Promise<void> => {
@@ -301,6 +306,29 @@ describe('Orchestrator', () => {
       'No agent of the session is called Nobody.'
     )
     expect(() => lead.sendUserMessage('Planner', ' ')).toThrow('The message is empty.')
+  })
+
+  it('sends what the mode answers when the user answered the questions', async () => {
+    const { lead, sent } = running()
+
+    lead.sendUserAnswers(['Tea lovers.', 'No.'])
+    await settle()
+
+    expect(sent).toEqual([
+      ['Planner', 'answers: Tea lovers., No.'],
+      ['Critic', 'answers: Tea lovers., No.']
+    ])
+  })
+
+  it('takes no answers while an agent is in a turn', async () => {
+    const { lead, sent } = running()
+    lead.sendUserMessage('Critic', 'Hello')
+    await settle()
+
+    expect(() => lead.sendUserAnswers(['Tea lovers.'])).toThrow(
+      'Wait until every agent has ended its turn, then send the answers.'
+    )
+    expect(sent).toEqual([['Critic', 'Hello']])
   })
 
   it('stops the turn of an agent', async () => {

@@ -46,6 +46,17 @@ export class Orchestrator {
     this.startAgentTurn(agent, text)
   }
 
+  /**
+   * The answers of the user to the questions that wait: the mode says what to
+   * send now. Throws when an agent is in a turn: it could not take a message.
+   */
+  sendUserAnswers(answers: string[]): void {
+    if (this.isAnyAgentInTurn()) {
+      throw new Error('Wait until every agent has ended its turn, then send the answers.')
+    }
+    this.sendMessages(this.mode.messagesAfterUserAnswers(answers))
+  }
+
   /** Stops the turn an agent is in. */
   stopAgentTurn(agent: string): Promise<void> {
     return this.live.agent(agent).stopTurn()

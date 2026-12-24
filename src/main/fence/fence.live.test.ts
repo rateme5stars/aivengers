@@ -10,6 +10,7 @@ import { openAgy } from '../session/agy'
 import { openClaude } from '../session/claude'
 import { openCodex } from '../session/codex'
 import { forgetConversation } from '../session/forget'
+import { AppTools } from '../tools/server'
 import { openGrok } from '../session/grok'
 import { buildFence, NEEDS, sandboxTool } from './machine'
 import type { Fence } from './rules'
@@ -114,5 +115,66 @@ describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
         }
       }, 240_000)
     }
+  }
+)
+
+// The tools of the app are called without a question: inside its own sandbox
+// Codex is never asked, and would refuse a tool it had to ask for.
+describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
+  'the tools of the app inside the fence, for real',
+  () => {
+    it('codex (:read-only): calls a tool of the app, and gets its answer', async () => {
+      const located = (await locateAgents()).get('codex')
+      if (located === undefined) throw new Error('codex is not installed.')
+      const project = await realpath(await mkdtemp(join(tmpdir(), 'aivengers-tools-')))
+      const fence = buildFence(project, [], NEEDS.codex, [located.file], located.env, {
+        projectAccess: 'read-only'
+      })
+      const appTools = new AppTools()
+      let calls = 0
+      const tools = await appTools.openEndpoint({
+        rules: () => 'No rules in this test.',
+        more: [
+          {
+            name: 'read_whiteboard',
+            title: 'Read the whiteboard',
+            description: 'The whiteboard of the session.',
+            inputSchema: { type: 'object', properties: {} },
+            call: () => {
+              calls += 1
+              return { text: 'The word on the whiteboard is lantern.' }
+            }
+          }
+        ]
+      })
+      const heard: Activity[] = []
+      let conversation: string | undefined
+      const listen: Listener = {
+        activity: (activity) => heard.push(activity),
+        session: (id) => (conversation = id),
+        ask: async () => false
+      }
+      const agent = await openCodex(
+        located,
+        { brand: 'codex', name: 'Tools', model: '', effort: 'low', mode: ':read-only' },
+        project,
+        { listen, fence, tools }
+      )
+      try {
+        const answer = await agent.sendMessage(
+          'Call the `read_whiteboard` tool of the `aivengers` server, then reply with the word it gives only.'
+        )
+        console.log(`codex answered: ${answer}`)
+        console.log(`codex on the way: ${JSON.stringify(heard).slice(0, 600)}`)
+        expect(calls).toBeGreaterThan(0)
+        expect(answer.toLowerCase()).toContain('lantern')
+      } finally {
+        agent.closeCli()
+        tools.closeEndpoint()
+        appTools.closeServer()
+        if (conversation !== undefined) await forgetConversation('codex', conversation, project)
+        await rm(project, { recursive: true, force: true })
+      }
+    }, 180_000)
   }
 )

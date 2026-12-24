@@ -1,7 +1,16 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Activity, AgentCatalog, AgentView, Session, SessionSnapshot } from '@shared/api'
+import type {
+  Activity,
+  AgentCatalog,
+  AgentView,
+  QuestionsForUser,
+  Session,
+  SessionSnapshot,
+  WhiteboardView
+} from '@shared/api'
+import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { SessionScreen } from './session-screen'
 
@@ -35,6 +44,8 @@ const CATALOG: AgentCatalog = {
 
 /** Gives the screen a snapshot, as the main process would. */
 let push: (snapshot: SessionSnapshot) => void
+/** Tells the screen which questions wait, as the main process would. */
+let pushQuestions: (session: string, questions: QuestionsForUser | null) => void
 /** The number of the next snapshot. */
 let version = 1
 const api = {
@@ -43,6 +54,14 @@ const api = {
     return () => {}
   }),
   sessionSnapshot: vi.fn(async (): Promise<SessionSnapshot | null> => null),
+  onQuestions: vi.fn((listener: (session: string, questions: QuestionsForUser | null) => void) => {
+    pushQuestions = listener
+    return () => {}
+  }),
+  sessionWhiteboard: vi.fn(async (): Promise<WhiteboardView | null> => null),
+  sessionQuestions: vi.fn(async (): Promise<QuestionsForUser | null> => null),
+  keepDraftAnswers: vi.fn(async () => {}),
+  answerQuestions: vi.fn(async () => {}),
   sendUserMessage: vi.fn(async () => {}),
   stopAgent: vi.fn(async () => {}),
   configureAgent: vi.fn(async () => {}),
@@ -84,6 +103,7 @@ function show(onClose = vi.fn(), shown: Session = session): void {
   render(
     <TooltipProvider>
       <SessionScreen session={shown} catalogs={{ claude: CATALOG }} onClose={onClose} />
+      <Toaster />
     </TooltipProvider>
   )
 }
@@ -242,6 +262,166 @@ describe('SessionScreen', () => {
     expect(secretary.closest('li')).toHaveTextContent('working')
     await user.click(secretary)
     expect(screen.getByRole('log', { name: 'Activity of Secretary' })).toBeInTheDocument()
+  })
+
+  it('shows the questions of the agents, and sends the answers of the user', async () => {
+    const user = userEvent.setup()
+    show()
+    expect(screen.queryByRole('button', { name: 'Questions' })).not.toBeInTheDocument()
+
+    // Questions of another session are not this one's.
+    act(() => pushQuestions('another', { round: 1, questions: [{ text: 'X?', askedBy: [] }] }))
+    expect(screen.queryByRole('button', { name: 'Questions' })).not.toBeInTheDocument()
+
+    act(() =>
+      pushQuestions(session.id, {
+        round: 1,
+        questions: [
+          { text: 'Who buys the tea?', askedBy: ['Planner', 'Critic'] },
+          { text: 'Is it sold abroad?', askedBy: ['Planner'], suggestedAnswers: ['Yes.', 'No.'] }
+        ],
+        problem: 'The secretary could not merge the questions: Not signed in.'
+      })
+    )
+
+    // They show at once, with their number in the side bar.
+    const entry = screen.getByRole('button', { name: 'Questions' })
+    expect(entry).toHaveAttribute('aria-current', 'page')
+    expect(entry.closest('li')).toHaveTextContent('2')
+    const panel = screen.getByRole('form', { name: 'Questions for you' })
+    expect(panel).toHaveTextContent('Round 1: 2 questions.')
+    expect(within(panel).getByRole('alert')).toHaveTextContent(
+      'The secretary could not merge the questions: Not signed in.'
+    )
+    const [first] = within(
+      within(panel).getByRole('list', { name: 'Questions of the agents' })
+    ).getAllByRole('listitem')
+    expect(within(first).getByRole('list', { name: 'Asked by' })).toHaveTextContent('PlannerCritic')
+
+    // What the user wrote stays while another view shows.
+    await user.type(
+      within(panel).getByRole('textbox', { name: /Who buys the tea\?/ }),
+      'Tea lovers.'
+    )
+    await user.click(screen.getByRole('button', { name: 'Discussion' }))
+    await user.click(screen.getByRole('button', { name: 'Questions' }))
+    expect(screen.getByRole('textbox', { name: /Who buys the tea\?/ })).toHaveValue('Tea lovers.')
+    expect(screen.getByText(/1\/2 answered\./)).toBeInTheDocument()
+
+    // A button takes the user to the question still without an answer.
+    const next = screen.getByRole('button', { name: 'Next unanswered' })
+    await user.click(next)
+    expect(screen.getByRole('textbox', { name: /Is it sold abroad\?/ })).toHaveFocus()
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({
+      block: 'center',
+      behavior: 'smooth'
+    })
+
+    // A suggested answer is picked with a click, and can still be changed or taken back.
+    const abroad = screen.getByRole('textbox', { name: /Is it sold abroad\?/ })
+    const no = screen.getByRole('button', { name: 'No.' })
+    await user.click(no)
+    expect(abroad).toHaveValue('No.')
+    expect(no).toHaveAttribute('aria-pressed', 'true')
+    await user.click(no)
+    expect(abroad).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Yes.' }))
+    await user.type(abroad, ' To Japan.')
+
+    // Every question has an answer: there is none to go to.
+    expect(screen.getByText(/2\/2 answered\./)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Next unanswered' })).not.toBeInTheDocument()
+
+    // One answer for each question.
+    await user.click(screen.getByRole('button', { name: 'Send answers' }))
+    expect(api.answerQuestions).toHaveBeenCalledWith(session.id, ['Tea lovers.', 'Yes. To Japan.'])
+
+    // Answered: the view goes, back to the discussion.
+    act(() => pushQuestions(session.id, null))
+    expect(screen.queryByRole('button', { name: 'Questions' })).not.toBeInTheDocument()
+    expect(screen.getByRole('log', { name: 'Discussion' })).toBeInTheDocument()
+  })
+
+  it('shows the whiteboard: the goal, and what the user answered, round by round', async () => {
+    const user = userEvent.setup()
+    api.sessionWhiteboard.mockResolvedValue({
+      goal: session.goal,
+      rounds: [
+        [
+          { question: 'Who buys the tea?', askedBy: ['Planner'], answer: 'Tea lovers.' },
+          { question: 'Is it sold abroad?', askedBy: ['Planner'], answer: '' }
+        ]
+      ]
+    })
+    show()
+
+    await user.click(screen.getByRole('button', { name: 'Whiteboard' }))
+
+    const board = screen.getByRole('region', { name: 'Whiteboard' })
+    expect(within(board).getByRole('region', { name: 'Goal' })).toHaveTextContent(
+      'A shop that sells tea.'
+    )
+    // The answers of the round; each holds a list of its own, of who asked.
+    const round = await within(board).findByRole('list', { name: 'Answers of round 1' })
+    const [first, second] = [...round.children] as HTMLElement[]
+    expect(first).toHaveTextContent('Who buys the tea?')
+    expect(first).toHaveTextContent('Tea lovers.')
+    expect(within(first).getByRole('list', { name: 'Asked by' })).toHaveTextContent('Planner')
+    expect(second).toHaveTextContent('You gave no answer.')
+    expect(api.sessionWhiteboard).toHaveBeenCalledWith(session.id)
+  })
+
+  it('keeps what the user writes for the questions, and shows it again in a session opened again', async () => {
+    const user = userEvent.setup()
+    api.sessionQuestions.mockResolvedValueOnce({
+      round: 1,
+      questions: [
+        { text: 'Who buys the tea?', askedBy: ['Planner'] },
+        { text: 'Is it sold abroad?', askedBy: ['Planner'] }
+      ],
+      draftAnswers: ['Tea lov', '']
+    })
+    const onClose = vi.fn()
+    show(onClose)
+
+    // What was written before comes back.
+    const answer = await screen.findByRole('textbox', { name: /Who buys the tea\?/ })
+    expect(answer).toHaveValue('Tea lov')
+
+    // What is written now is kept a moment after the last key.
+    await user.type(answer, 'ers.')
+    await waitFor(() =>
+      expect(api.keepDraftAnswers).toHaveBeenLastCalledWith(session.id, ['Tea lovers.', ''])
+    )
+
+    // And once more before the session closes.
+    api.keepDraftAnswers.mockClear()
+    await user.click(screen.getByRole('button', { name: 'Close session' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(api.keepDraftAnswers).toHaveBeenCalledWith(session.id, ['Tea lovers.', ''])
+    expect(api.keepDraftAnswers.mock.invocationCallOrder[0]).toBeLessThan(
+      api.closeSession.mock.invocationCallOrder[0]
+    )
+  })
+
+  it('keeps the answers on the screen, and says why, when they could not go', async () => {
+    const user = userEvent.setup()
+    api.answerQuestions.mockRejectedValueOnce(
+      new Error('Wait until every agent has ended its turn, then send the answers.')
+    )
+    api.sessionQuestions.mockResolvedValueOnce({
+      round: 2,
+      questions: [{ text: 'In which currency?', askedBy: ['Planner'] }]
+    })
+    show()
+
+    // What waited before the screen listened shows too.
+    const answer = await screen.findByRole('textbox', { name: /In which currency\?/ })
+    await user.type(answer, 'Dong.')
+    await user.click(screen.getByRole('button', { name: 'Send answers' }))
+
+    expect(await screen.findByText(/Wait until every agent has ended its turn/)).toBeInTheDocument()
+    expect(answer).toHaveValue('Dong.')
   })
 
   it('asks the user, one request at a time, what the agents ask permission for', async () => {
@@ -419,6 +599,10 @@ describe('SessionScreen', () => {
 
     await user.type(screen.getByLabelText('Private message to Planner'), 'Hi{Enter}')
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('The session is closed.')
+    // In a notice, without the words of the IPC around it.
+    expect(await screen.findByText('The session is closed.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: /Notifications/ })).toHaveTextContent(
+      'The session is closed.'
+    )
   })
 })

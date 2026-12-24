@@ -251,6 +251,49 @@ export interface SessionSnapshot {
   agents: Record<string, AgentView>
 }
 
+/** One question the agents ask the user, after those that ask the same were merged. */
+export interface QuestionForUser {
+  text: string
+  /** Answers the secretary suggests: the user picks one with a click, or writes another. */
+  suggestedAnswers?: string[]
+  /** The agents that asked it, by name, in the order of the session. */
+  askedBy: string[]
+}
+
+/** The questions of one round, which wait for the user to answer. */
+export interface QuestionsForUser {
+  /** The number of the round, from 1. */
+  round: number
+  questions: QuestionForUser[]
+  /** Why nobody merged them, when the secretary could not. */
+  problem?: string
+  /**
+   * What the user wrote so far and did not send, one for each question: kept,
+   * so that it is there when the session opens again. Absent when nothing was written.
+   */
+  draftAnswers?: string[]
+}
+
+/** One question the user answered, as it is written on the whiteboard. */
+export interface AnsweredQuestion {
+  question: string
+  /** The agents that asked it, by name. */
+  askedBy: string[]
+  /** What the user answered, word for word; empty when the user gave no answer. */
+  answer: string
+}
+
+/** What is on the whiteboard of a session, as the window shows it. */
+export interface WhiteboardView {
+  /** What the user wants, as typed when the session started. */
+  goal: string
+  /** The questions the user answered, round by round, the first round first. */
+  rounds: AnsweredQuestion[][]
+}
+
+/** The channel on which the main process says which questions wait for the user. */
+export const QUESTIONS_CHANNEL = 'session:questions'
+
 /** The channel on which the main process sends each new snapshot of the session. */
 export const SNAPSHOT_CHANNEL = 'session:snapshot'
 
@@ -258,6 +301,11 @@ export const SNAPSHOT_CHANNEL = 'session:snapshot'
 export interface ApiEvents {
   /** Calls `listener` with each new snapshot of every running session; returns how to stop. */
   onSnapshot(listener: (snapshot: SessionSnapshot) => void): () => void
+  /**
+   * Calls `listener` when the questions that wait for the user change, with the
+   * id of the session; null when none wait any more. Returns how to stop.
+   */
+  onQuestions(listener: (session: string, questions: QuestionsForUser | null) => void): () => void
 }
 
 /** What the bridge answers itself, without asking the main process. */
@@ -328,6 +376,21 @@ export interface Api {
   answerPermission(session: string, agent: string, id: string, allow: boolean): Promise<void>
   /** A running session as it is now; null when it does not run. */
   sessionSnapshot(session: string): Promise<SessionSnapshot | null>
+  /** What is on the whiteboard of a running session; null when it does not run. */
+  sessionWhiteboard(session: string): Promise<WhiteboardView | null>
+  /** The questions of a running session that wait for the user; null when none do. */
+  sessionQuestions(session: string): Promise<QuestionsForUser | null>
+  /**
+   * Keeps what the user wrote so far for the questions that wait, without
+   * sending it: it is there when the session opens again.
+   */
+  keepDraftAnswers(session: string, answers: string[]): Promise<void>
+  /**
+   * Answers the questions that wait, one answer for each, in their order; an
+   * empty one says the user gave no answer. The answers go on the whiteboard,
+   * and every agent is told to read them.
+   */
+  answerQuestions(session: string, answers: string[]): Promise<void>
   /** Ends a running session: the CLI of every agent stops. The session is kept. */
   closeSession(session: string): Promise<void>
   /** The kept sessions of a project, the most recent first. */
@@ -369,6 +432,10 @@ const METHODS: Record<keyof Api, true> = {
   configureAgent: true,
   answerPermission: true,
   sessionSnapshot: true,
+  sessionWhiteboard: true,
+  sessionQuestions: true,
+  keepDraftAnswers: true,
+  answerQuestions: true,
   closeSession: true,
   listSessions: true,
   openSession: true,

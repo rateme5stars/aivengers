@@ -4,6 +4,7 @@ import type { AgentCatalog, Project, Session } from '@shared/api'
 import { AppLogo } from '@/components/app-logo'
 import { ThemeMenu } from '@/components/theme-menu'
 import { Button } from '@/components/ui/button'
+import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { ProjectScreen } from '@/screens/project-screen'
@@ -189,6 +190,8 @@ function App(): React.JSX.Element {
           </div>
         ))}
       </div>
+      {/* The short notices of every screen, such as a request that could not be done. */}
+      <Toaster position="top-center" richColors closeButton />
     </TooltipProvider>
   )
 }
