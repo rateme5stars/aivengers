@@ -1,0 +1,24 @@
+{
+  "proposals": "one",
+  "first": "claude",
+  "secretary": "claude",
+  "shared": "hi",
+  "agents": [
+    "claude",
+    "agy"
+  ],
+  "settings": {
+    "claude": {
+      "model": "opus",
+      "effort": "medium",
+      "mode": "acceptEdits"
+    },
+    "agy": {
+      "model": "gemini-4-neon-high",
+      "effort": "",
+      "mode": "accept-edits"
+    }
+  },
+  "maxTurns": 12,
+  "planId": "plan-2"
+}

@@ -1,7 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { realpath, stat } from 'fs/promises'
 import { homedir } from 'os'
-import { join } from 'path'
 import {
   API_METHODS,
   channelOf,
@@ -20,7 +19,7 @@ import { forget } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
 import { startSession } from './session/start'
 import type { SessionStore } from './session/store'
-import { agentFolders, copyUploads, firstMessage, SHARED } from './session/uploads'
+import { agentFolders, copyUploads, SHARED } from './session/uploads'
 import type { RecentProjects } from './projects'
 
 /** Sends a new snapshot of the session to the window. */
@@ -62,17 +61,6 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       ...(session.files?.length ? [store.uploadsOf(session, SHARED)] : []),
       ...(agent?.files?.length ? [ownFolders(session).get(name)!] : [])
     ]
-  }
-
-  /** The first message of an agent: the goal, with what it was given, each file by its whole path. */
-  function firstOf(session: Session, agent: Session['agents'][number]): string {
-    const shared = store.uploadsOf(session, SHARED)
-    const own = ownFolders(session).get(agent.name)!
-    return firstMessage(session.goal, {
-      shared: (session.files ?? []).map((name) => join(shared, name)),
-      ...(agent.context === undefined ? {} : { context: agent.context }),
-      own: (agent.files ?? []).map((name) => join(own, name))
-    })
   }
 
   /** Copies what the user gave with the goal into the session, each agent's own apart. */
@@ -246,14 +234,18 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         await store.discard(result.session)
         return { problems: [`The files could not be copied: ${reason(error)}`] }
       }
-      begin(session).start((agent) => firstOf(session, agent))
+      // No agent is told anything yet: the goal and what came with it wait for the one that leads.
+      begin(session)
       return { session }
     },
-    say: async (session, agent, text) => running(session).say(agent, text),
-    stopAgent: (session, agent) => running(session).stop(agent),
+    say: async (session, agent, text) => {
+      // The message is on its way: the snapshots show the turn.
+      void running(session).agent(agent).send(text)
+    },
+    stopAgent: (session, agent) => running(session).agent(agent).stop(),
     configureAgent: (session, agent, change) => running(session).configure(agent, change),
     answerPermission: async (session, agent, id, allow) =>
-      running(session).answer(agent, id, allow),
+      running(session).answerPermission(agent, id, allow),
     snapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
     closeSession: async (session) => end(session),
     listSessions: (project) => store.list(project),

@@ -153,9 +153,34 @@ export const openRoad: Opener = roadOpener()
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /**
- * The session that runs: what each agent was sent and did, and the road to
- * it. The road opens with the first message to the agent. Each change goes
- * to `publish`.
+ * How a turn of an agent ended. `done`: its CLI finished it. `failed`: the
+ * CLI could not open, or broke off, with why. `stopped`: it was stopped.
+ */
+export interface TurnEnd {
+  outcome: 'done' | 'failed' | 'stopped'
+  /** Why it failed, in the words of the app or of the CLI. */
+  error?: string
+}
+
+/** One agent of a session that runs, for the one that talks to it. */
+export interface LiveAgent {
+  /**
+   * Sends the agent a message: it answers in a turn of its own. Its CLI
+   * opens with the first one. A CLI takes one turn at a time: an agent that
+   * is in one takes no message. Gives how the turn ended, when it did.
+   */
+  send(text: string): Promise<TurnEnd>
+  /** Stops the turn the agent is in: what it asked permission for is not answered any more. */
+  stop(): Promise<void>
+}
+
+/**
+ * The session that runs, on the side of the CLIs: the road to each agent,
+ * what each was sent and did, and what each asks the user's permission for.
+ * Each change goes to `publish`.
+ *
+ * It talks to no agent itself: `agent` gives an agent to the one that does.
+ * What a CLI asks the user, and the user's answer, go through it.
  */
 export class LiveSession {
   private readonly views: Record<string, AgentView> = {}
@@ -196,14 +221,6 @@ export class LiveSession {
     }
   }
 
-  /**
-   * Starts the session: every agent gets the goal, as the user wrote it, or
-   * what `messageOf` makes of it: the goal with what came with it.
-   */
-  start(messageOf: (agent: SessionAgent) => string = () => this.session.goal): void {
-    for (const agent of this.session.agents) this.say(agent.name, messageOf(agent))
-  }
-
   /** What the window shows, as it is now. */
   snapshot(): SessionSnapshot {
     return { session: this.session.id, version: this.version, agents: structuredClone(this.views) }
@@ -215,31 +232,34 @@ export class LiveSession {
     this.publish(this.snapshot())
   }
 
-  /** Sends a message to an agent: it answers in a turn of its own. */
-  say(name: string, text: string): void {
-    const agent = this.agent(name)
-    if (text.trim() === '') throw new Error('The message is empty.')
-    if (this.views[name].status === 'working') {
-      throw new Error(`${name} is still working on its turn.`)
+  /** An agent of the session, by its name, to talk to. */
+  agent(name: string): LiveAgent {
+    const agent = this.find(name)
+    return {
+      send: (text) => {
+        this.find(name)
+        if (text.trim() === '') throw new Error('The message is empty.')
+        if (this.views[name].status === 'working') {
+          throw new Error(`${name} is still working on its turn.`)
+        }
+        this.views[name].status = 'working'
+        this.add(name, { kind: 'sent', text })
+        return this.turn(agent, text)
+      },
+      stop: async () => {
+        this.find(name)
+        const road = this.roads.get(name)
+        if (road === undefined || this.views[name].status !== 'working') return
+        this.stopped.add(name)
+        this.withdraw(name)
+        await (await road).stop()
+      }
     }
-    this.views[name].status = 'working'
-    this.add(name, { kind: 'sent', text })
-    void this.turn(agent, text)
-  }
-
-  /** Stops the turn an agent is in: what it asked permission for is not answered any more. */
-  async stop(name: string): Promise<void> {
-    this.agent(name)
-    const road = this.roads.get(name)
-    if (road === undefined || this.views[name].status !== 'working') return
-    this.stopped.add(name)
-    this.withdraw(name)
-    await (await road).stop()
   }
 
   /** The user's answer to what an agent asks permission for. */
-  answer(name: string, id: string, allow: boolean): void {
-    this.agent(name)
+  answerPermission(name: string, id: string, allow: boolean): void {
+    this.find(name)
     const request = this.asked.get(id)
     if (request?.agent !== name)
       throw new Error(`${name} does not wait for this permission any more.`)
@@ -247,7 +267,7 @@ export class LiveSession {
   }
 
   /** Puts what an agent asks permission for to the user, until the user answers or it is withdrawn. */
-  private ask(
+  private askPermission(
     name: string,
     asked: PermissionAsk,
     signal?: AbortSignal
@@ -282,7 +302,7 @@ export class LiveSession {
 
   /** Changes the model, effort or mode of an agent: its CLI takes them for its next turn. */
   async configure(name: string, change: AgentChange): Promise<void> {
-    this.agent(name)
+    this.find(name)
     const road = this.roads.get(name)
     // A CLI that is not open yet opens with them.
     if (road !== undefined) await (await road).configure(change)
@@ -318,7 +338,7 @@ export class LiveSession {
     this.roads.clear()
   }
 
-  private agent(name: string): SessionAgent {
+  private find(name: string): SessionAgent {
     if (this.closed) throw new Error('The session is closed.')
     const agent = this.session.agents.find((one) => one.name === name)
     if (agent === undefined) throw new Error(`No agent of the session is called ${name}.`)
@@ -332,21 +352,24 @@ export class LiveSession {
   }
 
   /** One turn: the message goes, the agent works, and the turn ends, well or not. */
-  private async turn(agent: SessionAgent, text: string): Promise<void> {
+  private async turn(agent: SessionAgent, text: string): Promise<TurnEnd> {
+    const { name } = agent
+    let end: TurnEnd = { outcome: 'done' }
     try {
       const road = await this.road(agent)
       await road.send(text)
     } catch (error) {
-      // A turn the user stopped is no failure, whatever the CLI says of it.
-      if (!this.stopped.has(agent.name))
-        this.add(agent.name, { kind: 'error', text: reason(error) })
-    } finally {
-      if (this.stopped.delete(agent.name)) {
-        this.add(agent.name, { kind: 'error', text: 'You stopped this turn.' })
-      }
-      if (!this.closed) this.views[agent.name].status = 'waiting'
-      this.add(agent.name, { kind: 'turn_end' })
+      end = { outcome: 'failed', error: reason(error) }
     }
+    // A turn that was stopped is no failure, whatever the CLI says of it.
+    if (this.stopped.delete(name)) end = { outcome: 'stopped' }
+    // A session that closed ended its turns itself, and said so.
+    if (this.closed) return { outcome: 'failed', error: 'The session closed during this turn.' }
+    if (end.outcome === 'failed') this.add(name, { kind: 'error', text: end.error! })
+    if (end.outcome === 'stopped') this.add(name, { kind: 'error', text: 'You stopped this turn.' })
+    this.views[name].status = 'waiting'
+    this.add(name, { kind: 'turn_end' })
+    return end
   }
 
   private road(agent: SessionAgent): Promise<AgentRoad> {
@@ -363,7 +386,7 @@ export class LiveSession {
             view.sessionId = id
             this.changed()
           },
-          ask: (asked, signal) => this.ask(agent.name, asked, signal)
+          ask: (asked, signal) => this.askPermission(agent.name, asked, signal)
         },
         view.sessionId
       )

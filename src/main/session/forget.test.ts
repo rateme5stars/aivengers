@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fakeRpc } from './fake-rpc'
+import { fakeRpc } from './test/fake-rpc'
 import {
   forget,
   forgetAgy,

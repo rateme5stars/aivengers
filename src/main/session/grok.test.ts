@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentSetting } from '../../shared/api'
 import { callsAppTool, readsGiven } from './acp'
-import { fakeRpc } from './fake-rpc'
+import { fakeRpc } from './test/fake-rpc'
 import type { Fence } from '../fence/rules'
 import { grokArgs, openGrok } from './grok'
 

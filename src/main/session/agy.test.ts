@@ -3,7 +3,7 @@ import type { AgentSetting } from '../../shared/api'
 import { acpTool } from './acp'
 import type { Fence } from '../fence/rules'
 import { agyArgs, agyModelId, autoByApp, openAgy } from './agy'
-import { fakeRpc } from './fake-rpc'
+import { fakeRpc } from './test/fake-rpc'
 
 const LOCATED = { file: '/bin/agy', env: { PATH: '/bin' } }
 const SETTING: AgentSetting = {

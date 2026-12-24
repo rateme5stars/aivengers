@@ -9,7 +9,7 @@ import {
   FENCE_PROFILE,
   openCodex
 } from './codex'
-import { fakeRpc } from './fake-rpc'
+import { fakeRpc } from './test/fake-rpc'
 
 const LOCATED = { file: '/bin/codex', env: { PATH: '/bin' } }
 const SETTING: AgentSetting = {

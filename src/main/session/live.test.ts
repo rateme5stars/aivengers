@@ -81,39 +81,67 @@ describe('LiveSession', () => {
     expect(open).not.toHaveBeenCalled()
   })
 
-  it('gives every agent the goal, as the user wrote it, when it starts', async () => {
+  it('gives how each turn ended: done, failed with why, or stopped', async () => {
     const { open, turns } = roads()
-    const { session, last } = live(open)
+    const { session } = live(open)
 
-    session.start()
+    const done = session.agent('Planner').send('One')
     await settle()
+    turns[0].answer('Done.')
+    expect(await done).toEqual({ outcome: 'done' })
 
-    expect(turns.map((turn) => turn.text)).toEqual([SESSION.goal, SESSION.goal])
-    expect(last().agents.Planner.status).toBe('working')
-    expect(last().agents.Critic.activity).toEqual([{ kind: 'sent', text: SESSION.goal }])
+    const failed = session.agent('Planner').send('Two')
+    await settle()
+    turns[1].fail(new Error('It broke.'))
+    expect(await failed).toEqual({ outcome: 'failed', error: 'It broke.' })
+
+    const stopped = session.agent('Critic').send('Three')
+    await settle()
+    await session.agent('Critic').stop()
+    turns[2].fail(new Error('error_during_execution'))
+    expect(await stopped).toEqual({ outcome: 'stopped' })
   })
 
-  it('gives each agent its own first message, when it has more than the goal', async () => {
-    const { open, turns } = roads()
-    const { session, last } = live(open)
+  it('gives a turn that failed because the CLI could not open', async () => {
+    const open = vi.fn().mockRejectedValueOnce(new Error('Claude Code is not installed.'))
+    const { session } = live(open)
 
-    session.start((agent) => `${SESSION.goal}\n\nOnly for you: ${agent.name}`)
+    expect(await session.agent('Planner').send('Hello')).toEqual({
+      outcome: 'failed',
+      error: 'Claude Code is not installed.'
+    })
+  })
+
+  it('gives a turn that the close of the session ended', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+    const turn = session.agent('Planner').send('Hello')
     await settle()
 
-    expect(turns.map((turn) => turn.text).sort()).toEqual([
-      `${SESSION.goal}\n\nOnly for you: Critic`,
-      `${SESSION.goal}\n\nOnly for you: Planner`
-    ])
-    expect(last().agents.Critic.activity).toEqual([
-      { kind: 'sent', text: `${SESSION.goal}\n\nOnly for you: Critic` }
-    ])
+    session.close()
+    turns[0].fail(new Error('The CLI stopped.'))
+
+    expect(await turn).toEqual({
+      outcome: 'failed',
+      error: 'The session closed during this turn.'
+    })
+  })
+
+  it('talks to no agent by itself: a session that starts sends nothing', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+    await settle()
+
+    expect(open).not.toHaveBeenCalled()
+    expect(turns).toEqual([])
+    expect(session.snapshot().agents.Planner.activity).toEqual([])
   })
 
   it('shows the id the CLI gives the conversation', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
 
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     await settle()
     turns[0].listen.session('abc-123')
 
@@ -129,7 +157,7 @@ describe('LiveSession', () => {
     // Not open yet: it opens with the new setting.
     await session.configure('Critic', change)
     expect(road.configure).not.toHaveBeenCalled()
-    session.say('Critic', 'Hello')
+    session.agent('Critic').send('Hello')
     await settle()
     expect(open).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'Critic', ...change }),
@@ -147,7 +175,7 @@ describe('LiveSession', () => {
   it('keeps the setting when the CLI refuses the change', async () => {
     const { open, road } = roads()
     const { session } = live(open)
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     await settle()
     road.configure.mockRejectedValueOnce(new Error('No such model.'))
 
@@ -161,7 +189,7 @@ describe('LiveSession', () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
 
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     expect(last().agents.Planner).toMatchObject({
       status: 'working',
       activity: [{ kind: 'sent', text: 'Hello' }]
@@ -196,11 +224,11 @@ describe('LiveSession', () => {
     const { open, turns } = roads()
     const { session } = live(open)
 
-    session.say('Planner', 'One')
+    session.agent('Planner').send('One')
     await settle()
     turns[0].answer('ok')
     await settle()
-    session.say('Planner', 'Two')
+    session.agent('Planner').send('Two')
     await settle()
 
     expect(open).toHaveBeenCalledTimes(1)
@@ -210,18 +238,22 @@ describe('LiveSession', () => {
   it('takes no message for an agent that is working', async () => {
     const { open } = roads()
     const { session } = live(open)
-    session.say('Planner', 'One')
+    session.agent('Planner').send('One')
 
-    expect(() => session.say('Planner', 'Two')).toThrow('Planner is still working on its turn.')
-    expect(() => session.say('Nobody', 'Hi')).toThrow('No agent of the session is called Nobody.')
-    expect(() => session.say('Critic', '  ')).toThrow('The message is empty.')
+    expect(() => session.agent('Planner').send('Two')).toThrow(
+      'Planner is still working on its turn.'
+    )
+    expect(() => session.agent('Nobody').send('Hi')).toThrow(
+      'No agent of the session is called Nobody.'
+    )
+    expect(() => session.agent('Critic').send('  ')).toThrow('The message is empty.')
   })
 
   it('shows why a turn failed, and the agent waits again', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
 
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     await settle()
     turns[0].fail(new Error('It broke.'))
     await settle()
@@ -240,14 +272,14 @@ describe('LiveSession', () => {
     const open = vi.fn().mockRejectedValueOnce(new Error('Claude Code is not installed.'))
     const { session, last } = live(open)
 
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     await settle()
     expect(last().agents.Planner.activity).toContainEqual({
       kind: 'error',
       text: 'Claude Code is not installed.'
     })
 
-    session.say('Planner', 'Again')
+    session.agent('Planner').send('Again')
     await settle()
     expect(open).toHaveBeenCalledTimes(2)
   })
@@ -255,10 +287,10 @@ describe('LiveSession', () => {
   it('stops a turn, and says the user stopped it', async () => {
     const { open, turns, road } = roads()
     const { session, last } = live(open)
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     await settle()
 
-    await session.stop('Planner')
+    await session.agent('Planner').stop()
     expect(road.stop).toHaveBeenCalled()
     // The CLI ends the stopped turn in its own way.
     turns[0].fail(new Error('error_during_execution'))
@@ -273,7 +305,7 @@ describe('LiveSession', () => {
   it('puts what an agent asks permission for to the user, and gives the CLI the answer', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     await settle()
 
     const shell = turns[0].listen.ask({ tool: 'shell', detail: 'npm test', command: 'npm test' })
@@ -284,13 +316,13 @@ describe('LiveSession', () => {
       { id: '2', tool: 'edit', detail: 'app.ts', paths: ['src/app.ts'] }
     ])
 
-    session.answer('Planner', '1', true)
-    session.answer('Planner', '2', false)
+    session.answerPermission('Planner', '1', true)
+    session.answerPermission('Planner', '2', false)
     expect(await shell).toBe(true)
     expect(await edit).toBe(false)
     expect(last().agents.Planner.permissions).toBeUndefined()
     // An answer goes once.
-    expect(() => session.answer('Planner', '1', true)).toThrow(
+    expect(() => session.answerPermission('Planner', '1', true)).toThrow(
       'Planner does not wait for this permission any more.'
     )
   })
@@ -298,12 +330,12 @@ describe('LiveSession', () => {
   it('takes back what was asked when the turn stops, when the CLI takes it back, and when the session closes', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
-    session.say('Planner', 'Hello')
-    session.say('Critic', 'Hello')
+    session.agent('Planner').send('Hello')
+    session.agent('Critic').send('Hello')
     await settle()
 
     const stopped = turns[0].listen.ask({ tool: 'shell', detail: 'ls' })
-    await session.stop('Planner')
+    await session.agent('Planner').stop()
     expect(await stopped).toBeUndefined()
 
     const cli = new AbortController()
@@ -347,7 +379,7 @@ describe('LiveSession', () => {
     const session = new LiveSession(SESSION, () => {}, open, kept)
 
     expect(session.snapshot().agents.Planner).toEqual({ ...kept.Planner, status: 'waiting' })
-    session.say('Planner', 'Again')
+    session.agent('Planner').send('Again')
     await settle()
     expect(open).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'Planner', model: 'haiku' }),
@@ -360,7 +392,7 @@ describe('LiveSession', () => {
   it('ends a turn that runs when it closes, and says so', async () => {
     const { open } = roads()
     const { session, last } = live(open)
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     await settle()
 
     session.close()
@@ -378,14 +410,14 @@ describe('LiveSession', () => {
   it('closes the CLI of every agent it opened, and takes no more messages', async () => {
     const { open, road } = roads()
     const { session } = live(open)
-    session.say('Planner', 'Hello')
+    session.agent('Planner').send('Hello')
     await settle()
 
     session.close()
     await settle()
 
     expect(road.close).toHaveBeenCalledTimes(1)
-    expect(() => session.say('Critic', 'Hi')).toThrow('The session is closed.')
+    expect(() => session.agent('Critic').send('Hi')).toThrow('The session is closed.')
   })
 })
 

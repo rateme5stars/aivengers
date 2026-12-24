@@ -1,4 +1,4 @@
-import type { Rpc } from '../agents/json-lines'
+import type { Rpc } from '../../agents/json-lines'
 
 /**
  * A CLI the tests play: each request gets what `answer` gives, and the test

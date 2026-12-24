@@ -8,7 +8,8 @@ import { installFakeAgy, launch, makeHome } from './app'
 // the session keeps its own copy, each agent reads what it was given from
 // inside its fence, and the copy goes with the session.
 
-test('the files given with the goal reach their agents, and go with the session', async () => {
+// Waits for the orchestrator: for now a session that starts sends the agents nothing.
+test.fixme('the files given with the goal reach their agents, and go with the session', async () => {
   test.setTimeout(120_000)
   const home = await makeHome()
   const project = await home.folder('tea-shop')
