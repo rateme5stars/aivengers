@@ -1,4 +1,4 @@
-import type { LiveSession } from '../session/live'
+import type { LiveSession, TurnEnd } from '../session/live'
 import { firstMessage } from '../session/uploads'
 
 /** What one agent alone is given when the session starts. */
@@ -21,6 +21,18 @@ export interface SessionBrief {
   agents: AgentBrief[]
 }
 
+/** Who is told when turns end. Each part only when someone wants to know. */
+export interface TurnListener {
+  /** One agent ended its turn: it is done, it failed, or it was stopped. */
+  onAgentTurnEnded?(agent: string, end: TurnEnd): void
+  /**
+   * No agent is in a turn any more: the last one that worked has just ended.
+   * Gives how the last turn of each agent ended, by the name of the agent;
+   * an agent that had no turn yet is not in it.
+   */
+  onEveryAgentTurnEnded?(lastEnds: ReadonlyMap<string, TurnEnd>): void
+}
+
 /**
  * Leads a session that runs: all that is said to an agent goes through it.
  * It is given the session on the side of the CLIs, takes each agent from it
@@ -29,9 +41,26 @@ export interface SessionBrief {
  *
  * When the session starts it gives every agent the goal with what came with
  * it. After that it passes on what the user does.
+ *
+ * It follows every turn it starts: it knows when each agent ends its turn,
+ * and when no agent is in a turn any more.
  */
 export class Orchestrator {
-  constructor(private readonly live: LiveSession) {}
+  /** The agents that are in a turn now, by name. */
+  private readonly agentsInTurn = new Set<string>()
+  /** How the last turn of each agent ended, by the name of the agent. */
+  private readonly lastTurnEnds = new Map<string, TurnEnd>()
+  private sessionClosed = false
+
+  constructor(
+    private readonly live: LiveSession,
+    private readonly listener: TurnListener = {}
+  ) {}
+
+  /** Whether any agent is in a turn now. */
+  isAnyAgentInTurn(): boolean {
+    return this.agentsInTurn.size > 0
+  }
 
   /**
    * Starts the session: every agent gets one message, with the goal, the
@@ -45,7 +74,7 @@ export class Orchestrator {
         context: agent.privateContext ?? '',
         own: agent.privateFiles ?? []
       })
-      void this.live.agent(agent.name).sendMessage(message)
+      this.startAgentTurn(agent.name, message)
     }
   }
 
@@ -54,7 +83,7 @@ export class Orchestrator {
    * Returns once the message is on its way.
    */
   sendUserMessage(agent: string, text: string): void {
-    void this.live.agent(agent).sendMessage(text)
+    this.startAgentTurn(agent, text)
   }
 
   /** Stops the turn an agent is in. */
@@ -64,6 +93,29 @@ export class Orchestrator {
 
   /** Ends the session: the CLI of every agent stops. */
   closeSession(): void {
+    this.sessionClosed = true
+    this.agentsInTurn.clear()
     this.live.stopAllClis()
+  }
+
+  /**
+   * Gives an agent a turn and follows it to its end. Throws when the message
+   * cannot go: then no turn started, and nothing is followed.
+   */
+  private startAgentTurn(agent: string, text: string): void {
+    const turn = this.live.agent(agent).sendMessage(text)
+    this.agentsInTurn.add(agent)
+    void turn.then((end) => this.recordAgentTurnEnd(agent, end))
+  }
+
+  /** Notes that an agent ended its turn, and tells the listener; a closed session tells no one. */
+  private recordAgentTurnEnd(agent: string, end: TurnEnd): void {
+    if (this.sessionClosed) return
+    this.agentsInTurn.delete(agent)
+    this.lastTurnEnds.set(agent, end)
+    this.listener.onAgentTurnEnded?.(agent, end)
+    if (this.agentsInTurn.size === 0) {
+      this.listener.onEveryAgentTurnEnded?.(new Map(this.lastTurnEnds))
+    }
   }
 }

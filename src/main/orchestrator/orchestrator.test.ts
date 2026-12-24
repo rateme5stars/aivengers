@@ -15,21 +15,33 @@ const SESSION: Session = {
   startedAt: '2026-12-24T12:00:00Z'
 }
 
-/** A session whose CLIs the test plays: it notes what each agent is sent. */
+/**
+ * A session whose CLIs the test plays: it notes what each agent is sent, and
+ * what the orchestrator tells of the turns that end. A turn goes on until the
+ * test ends it with `finishTurn`.
+ */
 function running(): {
   lead: Orchestrator
   live: LiveSession
   sent: [agent: string, text: string][]
   road: Record<'stopTurn' | 'closeCli', ReturnType<typeof vi.fn>>
+  /** Ends the turn an agent is in: well, or with the error of its CLI. */
+  finishTurn: (agent: string, error?: string) => Promise<void>
+  /** What the orchestrator told, in order: "Planner done", "all: Planner done, Critic failed". */
+  told: string[]
 } {
   const sent: [string, string][] = []
+  const turns = new Map<
+    string,
+    { resolve: (answer: string) => void; reject: (error: Error) => void }
+  >()
+  const told: string[] = []
   const road = { stopTurn: vi.fn(async () => {}), closeCli: vi.fn() }
   const open: Opener = async (agent) => {
     const opened: AgentRoad = {
-      // The turn goes on until the test is over.
       sendMessage: (text) => {
         sent.push([agent.name, text])
-        return new Promise(() => {})
+        return new Promise<string>((resolve, reject) => turns.set(agent.name, { resolve, reject }))
       },
       changeSetting: async () => {},
       ...road
@@ -37,8 +49,21 @@ function running(): {
     return opened
   }
   const live = new LiveSession(SESSION, () => {}, open)
-  return { lead: new Orchestrator(live), live, sent, road }
+  const lead = new Orchestrator(live, {
+    onAgentTurnEnded: (agent, end) => told.push(`${agent} ${end.outcome}`),
+    onEveryAgentTurnEnded: (lastEnds) =>
+      told.push(`all: ${[...lastEnds].map(([agent, end]) => `${agent} ${end.outcome}`).join(', ')}`)
+  })
+  const finishTurn = async (agent: string, error?: string): Promise<void> => {
+    const turn = turns.get(agent)!
+    if (error === undefined) turn.resolve('')
+    else turn.reject(new Error(error))
+    await settle()
+  }
+  return { lead, live, sent, road, finishTurn, told }
 }
+
+const GOAL = { goal: 'A shop that sells tea.', agents: [{ name: 'Planner' }, { name: 'Critic' }] }
 
 /** Waits until the promises the session started have moved on. */
 const settle = (): Promise<void> => new Promise((done) => setTimeout(done))
@@ -89,6 +114,73 @@ describe('Orchestrator', () => {
     expect(critic).toContain('/data/shared/mockup.png')
     expect(critic).not.toContain('You lead.')
     expect(critic).not.toContain('/data/planner/spec.md')
+  })
+
+  it('tells when each agent ends its turn, and when every agent has ended', async () => {
+    const { lead, finishTurn, told } = running()
+    lead.sendGoalToEveryAgent(GOAL)
+    await settle()
+    expect(lead.isAnyAgentInTurn()).toBe(true)
+
+    await finishTurn('Critic')
+    expect(told).toEqual(['Critic done'])
+    expect(lead.isAnyAgentInTurn()).toBe(true)
+
+    await finishTurn('Planner')
+    expect(told).toEqual(['Critic done', 'Planner done', 'all: Critic done, Planner done'])
+    expect(lead.isAnyAgentInTurn()).toBe(false)
+  })
+
+  it('counts a turn that failed or was stopped as ended, and says which', async () => {
+    const { lead, finishTurn, told } = running()
+    lead.sendGoalToEveryAgent(GOAL)
+    await settle()
+
+    await finishTurn('Planner', 'The CLI is out of credit.')
+    await lead.stopAgentTurn('Critic')
+    await finishTurn('Critic')
+
+    expect(told).toEqual([
+      'Planner failed',
+      'Critic stopped',
+      'all: Planner failed, Critic stopped'
+    ])
+  })
+
+  it('tells again after a later turn, with the last end of each agent', async () => {
+    const { lead, finishTurn, told } = running()
+    lead.sendGoalToEveryAgent(GOAL)
+    await settle()
+    await finishTurn('Planner')
+    await finishTurn('Critic', 'The CLI is out of credit.')
+    told.length = 0
+
+    lead.sendUserMessage('Critic', 'Try again.')
+    await settle()
+    await finishTurn('Critic')
+
+    expect(told).toEqual(['Critic done', 'all: Planner done, Critic done'])
+  })
+
+  it('follows no turn when the message could not go', async () => {
+    const { lead, told } = running()
+
+    expect(() => lead.sendUserMessage('Nobody', 'Hello')).toThrow()
+    expect(lead.isAnyAgentInTurn()).toBe(false)
+    await settle()
+    expect(told).toEqual([])
+  })
+
+  it('tells nothing of the turns a closed session cut short', async () => {
+    const { lead, told } = running()
+    lead.sendGoalToEveryAgent(GOAL)
+    await settle()
+
+    lead.closeSession()
+    await settle()
+
+    expect(told).toEqual([])
+    expect(lead.isAnyAgentInTurn()).toBe(false)
   })
 
   it('passes a message of the user on to the agent it is for', async () => {
