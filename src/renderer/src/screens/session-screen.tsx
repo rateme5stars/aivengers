@@ -107,9 +107,10 @@ function useCatalogs(
 ): Record<string, AgentCatalog> {
   const [catalogs, setCatalogs] = useState(first)
   // The turns each CLI has ended, as "claude:2 agy:0": it changes when one more ends.
-  const ended = [...new Set(session.agents.map((agent) => agent.brand))]
+  const all = [...session.agents, ...(session.secretary === undefined ? [] : [session.secretary])]
+  const ended = [...new Set(all.map((agent) => agent.brand))]
     .map((brand) => {
-      const turns = session.agents
+      const turns = all
         .filter((agent) => agent.brand === brand)
         .flatMap((agent) => snapshot.agents[agent.name]?.activity ?? [])
         .filter((entry) => entry.kind === 'turn_end').length
@@ -189,7 +190,13 @@ export function SessionScreen({
     void window.api.closeSession(session.id).finally(onClose)
   }
 
-  const side = session.agents.find((agent) => agent.name === tab)
+  // The secretary is in sight once it has started.
+  const { secretary } = session
+  const inSight = [
+    ...session.agents,
+    ...(secretary !== undefined && snapshot.agents[secretary.name] !== undefined ? [secretary] : [])
+  ]
+  const side = inSight.find((agent) => agent.name === tab)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -226,7 +233,7 @@ export function SessionScreen({
                       <span>Discussion</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
-                  {session.agents.map((agent) => {
+                  {inSight.map((agent) => {
                     const status = snapshot.agents[agent.name]?.status ?? 'waiting'
                     return (
                       <SidebarMenuItem key={agent.name}>
@@ -297,7 +304,7 @@ export function SessionScreen({
 
       {shown && (
         <PermissionDialog
-          agents={session.agents}
+          agents={inSight}
           snapshot={snapshot}
           onAnswer={(agent, id, allow) =>
             runRequest(window.api.answerPermission(session.id, agent, id, allow))

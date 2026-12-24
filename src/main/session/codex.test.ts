@@ -233,7 +233,9 @@ describe('Codex inside the fence', () => {
       default_permissions: ':danger-full-access'
     })
     expect(codexConfig(':workspace')).toEqual({ default_permissions: ':workspace' })
-    expect(codexTools({ name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc' })).toEqual({
+    expect(
+      codexTools({ name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc', tools: ['rules'] })
+    ).toEqual({
       mcp_servers: { aivengers: { url: 'http://127.0.0.1:4000/mcp/abc' } }
     })
     expect(codexConfig('')).toBeUndefined()
@@ -245,7 +247,7 @@ describe('Codex inside the fence', () => {
         ? { thread: { id: 't1' }, activePermissionProfile: { id: FENCE_PROFILE } }
         : {}
     )
-    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc' }
+    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc', tools: ['rules'] }
     await openCodex(LOCATED, SETTING, '/Users/ann/shop', { connect: () => rpc, fence, tools })
     const [method, where] = rpc.calls[1] as [string, { config: Record<string, unknown> }]
     expect(method).toBe('thread/start')

@@ -12,7 +12,7 @@ import { posix } from 'path'
 import { fenceNote, fenceRules, pathRuleText } from '../fence/explain'
 import { buildFence, thisMachine, NEEDS, sandboxTool } from '../fence/machine'
 import type { Fence, ModeFence } from '../fence/rules'
-import { appTools, type AppTools, type ToolsEndpoint } from '../tools/server'
+import { appTools, type AgentTool, type AppTools, type ToolsEndpoint } from '../tools/server'
 import type { AgentRoad, Listener } from './agent'
 import { openAgy } from './agy'
 import { openClaude } from './claude'
@@ -54,10 +54,15 @@ export function withFirstNote(road: AgentRoad, note?: string, closing?: () => vo
   }
 }
 
-/** The app's tools for an agent inside `fence`: the rules of it. */
-export function fenceTools(fence: Fence, tools: AppTools = appTools): Promise<ToolsEndpoint> {
+/** The app's tools for an agent inside `fence`: the rules of it, and `more`, the tools only it has. */
+export function fenceTools(
+  fence: Fence,
+  tools: AppTools = appTools,
+  more: AgentTool[] = []
+): Promise<ToolsEndpoint> {
   const real = thisMachine().realPath
   return tools.openEndpoint({
+    more,
     rules: (path) =>
       // A path the agent names is from the project, behind every link, as the system sees it.
       path === undefined
@@ -85,11 +90,13 @@ export function withGivenFolders(
  * inside the fence starts with the note of the fence; one that goes on has
  * it already. `modeFence` is the part of the fence the mode of the session
  * chooses, such as whether the agents change the files of the project.
+ * `toolsOf` gives the tools only that agent has, beside the rules.
  */
 export function roadOpener(
   modeFence: ModeFence,
   closedOf: () => Promise<ClosedPath[]> = async () => [],
-  givenOf: (agent: SessionAgent) => string[] = () => []
+  givenOf: (agent: SessionAgent) => string[] = () => [],
+  toolsOf: (agent: SessionAgent) => AgentTool[] = () => []
 ): Opener {
   return async (agent, cwd, listen, resume) => {
     const { road, fence, tools } = await openAgentCli(
@@ -99,6 +106,7 @@ export function roadOpener(
       modeFence,
       closedOf,
       givenOf,
+      toolsOf,
       resume
     )
     if (fence === undefined) return road
@@ -118,6 +126,7 @@ async function openAgentCli(
   modeFence: ModeFence,
   closedOf: () => Promise<ClosedPath[]>,
   givenOf: (agent: SessionAgent) => string[],
+  toolsOf: (agent: SessionAgent) => AgentTool[],
   resume?: string
 ): Promise<{ road: AgentRoad; fence?: Fence; tools?: ToolsEndpoint }> {
   const located = (await locateAgents()).get(agent.brand)
@@ -134,13 +143,15 @@ async function openAgentCli(
           buildFence(cwd, await closedOf(), needs, [located.file], located.env, modeFence),
           given
         )
-  // Inside the fence, the agent can ask the app for its rules.
-  const tools = fence === undefined ? undefined : await fenceTools(fence)
+  // Inside the fence, the agent can ask the app for its rules, and has the tools of its role.
+  const tools = fence === undefined ? undefined : await fenceTools(fence, appTools, toolsOf(agent))
   const ways = {
     listen,
     ...(resume === undefined ? {} : { resume }),
     ...(fence === undefined ? {} : { fence }),
-    ...(tools === undefined ? {} : { tools: { name: tools.name, url: tools.url } }),
+    ...(tools === undefined
+      ? {}
+      : { tools: { name: tools.name, url: tools.url, tools: tools.tools } }),
     ...(given.length === 0 ? {} : { given })
   }
   const open = (): AgentRoad | Promise<AgentRoad> => {
@@ -228,7 +239,13 @@ export class LiveSession {
     private readonly open: Opener,
     kept: Record<string, AgentView> = {}
   ) {
-    for (const { name, model, effort, mode } of session.agents) {
+    // The secretary is seen only once it has started: a new session shows the agents alone.
+    const secretary = session.secretary
+    const known = [
+      ...session.agents,
+      ...(secretary !== undefined && kept[secretary.name] !== undefined ? [secretary] : [])
+    ]
+    for (const { name, model, effort, mode } of known) {
       const view = kept[name]
       if (view === undefined) {
         this.views[name] = { status: 'waiting', activity: [], setting: { model, effort, mode } }
@@ -254,6 +271,8 @@ export class LiveSession {
    */
   readLastTurnReply(name: string): string {
     const view = this.views[name]
+    // The secretary has written nothing before it started.
+    if (view === undefined && name === this.session.secretary?.name) return ''
     if (view === undefined) throw new Error(`No agent of the session is called ${name}.`)
     const lastSent = view.activity.findLastIndex((entry) => entry.kind === 'sent')
     return view.activity
@@ -262,7 +281,7 @@ export class LiveSession {
       .join('\n\n')
   }
 
-  /** The names of the agents of the session, in their order. */
+  /** The names of the agents of the session, in their order: those that discuss, without the secretary. */
   listAgentNames(): string[] {
     return this.session.agents.map((agent) => agent.name)
   }
@@ -280,6 +299,12 @@ export class LiveSession {
       sendMessage: (text) => {
         this.findAgent(name)
         if (text.trim() === '') throw new Error('The message is empty.')
+        // The secretary comes into sight with its first message.
+        this.views[name] ??= {
+          status: 'waiting',
+          activity: [],
+          setting: { model: agent.model, effort: agent.effort, mode: agent.mode }
+        }
         if (this.views[name].status === 'working') {
           throw new Error(`${name} is still working on its turn.`)
         }
@@ -381,7 +406,9 @@ export class LiveSession {
 
   private findAgent(name: string): SessionAgent {
     if (this.closed) throw new Error('The session is closed.')
-    const agent = this.session.agents.find((one) => one.name === name)
+    const { agents, secretary } = this.session
+    const agent =
+      agents.find((one) => one.name === name) ?? (secretary?.name === name ? secretary : undefined)
     if (agent === undefined) throw new Error(`No agent of the session is called ${name}.`)
     return agent
   }

@@ -44,6 +44,49 @@ describe("the app's tools", () => {
     await other.close()
   })
 
+  it('gives one agent the tools only it has, and the others none of them', async () => {
+    const seen: Record<string, unknown>[] = []
+    const secretary = await tools.openEndpoint({
+      rules: () => 'rules',
+      more: [
+        {
+          name: 'hand_in',
+          title: 'Hand in',
+          description: 'Hands the list in.',
+          inputSchema: { type: 'object', properties: { list: { type: 'array' } } },
+          call: (input) => {
+            seen.push(input)
+            return Array.isArray(input.list)
+              ? { text: 'Taken.' }
+              : { text: 'No list.', failed: true }
+          }
+        }
+      ]
+    })
+    const agent = await tools.openEndpoint({ rules: () => 'rules' })
+    expect(secretary.tools).toEqual(['rules', 'hand_in'])
+    expect(agent.tools).toEqual(['rules'])
+
+    const cli = await client(secretary.url)
+    expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual(['rules', 'hand_in'])
+    expect(await cli.callTool({ name: 'hand_in', arguments: { list: ['a'] } })).toMatchObject({
+      content: [{ type: 'text', text: 'Taken.' }]
+    })
+    expect(await cli.callTool({ name: 'hand_in', arguments: {} })).toMatchObject({
+      content: [{ type: 'text', text: 'No list.' }],
+      isError: true
+    })
+    expect(seen).toEqual([{ list: ['a'] }, {}])
+    await cli.close()
+
+    const other = await client(agent.url)
+    expect((await other.listTools()).tools.map((tool) => tool.name)).toEqual(['rules'])
+    expect(await other.callTool({ name: 'hand_in', arguments: { list: [] } })).toMatchObject({
+      isError: true
+    })
+    await other.close()
+  })
+
   it('answers no address it did not give, nor one taken back', async () => {
     const one = await tools.openEndpoint({ rules: () => 'rules' })
     one.closeEndpoint()

@@ -1,7 +1,13 @@
 import { randomUUID } from 'crypto'
 import { stat } from 'fs/promises'
 import { folderContents } from '../folders'
-import { MIN_AGENTS, type Session, type StartRequest, type StartResult } from '../../shared/api'
+import {
+  MIN_AGENTS,
+  SECRETARY_NAME,
+  type Session,
+  type StartRequest,
+  type StartResult
+} from '../../shared/api'
 import { AGENTS, locateAgents, type Located } from '../agents/agents'
 import { uploadProblems } from './uploads'
 
@@ -69,6 +75,10 @@ export async function startSession(
     seen.add(key)
   }
 
+  if (request.secretary !== undefined && seen.has(SECRETARY_NAME.toLowerCase())) {
+    problems.push(`No agent can be called “${SECRETARY_NAME}”: it is the name of the secretary.`)
+  }
+
   // The files are copied when it starts: each must still be there.
   problems.push(...(await uploadProblems(request.files ?? [])))
   for (const [index, setting] of request.agents.entries()) {
@@ -78,7 +88,12 @@ export async function startSession(
 
   // Each CLI once, however many agents run on it.
   const located = await locate()
-  const brands = [...new Set(request.agents.map((setting) => setting.brand))]
+  const brands = [
+    ...new Set([
+      ...request.agents.map((setting) => setting.brand),
+      ...(request.secretary === undefined ? [] : [request.secretary.brand])
+    ])
+  ]
   for (const brand of brands) {
     const cli = AGENTS.find((one) => one.name === brand)
     if (cli === undefined) problems.push(`The app does not know the CLI "${brand}".`)
@@ -103,6 +118,18 @@ export async function startSession(
       mode: request.mode,
       goal,
       agents,
+      ...(request.secretary === undefined
+        ? {}
+        : {
+            secretary: {
+              brand: request.secretary.brand,
+              name: SECRETARY_NAME,
+              model: request.secretary.model,
+              effort: request.secretary.effort,
+              mode: request.secretary.mode,
+              title: AGENTS.find((one) => one.name === request.secretary!.brand)!.title
+            }
+          }),
       startedAt: now().toISOString()
     }
   }

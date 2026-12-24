@@ -77,6 +77,15 @@ export interface FormAgent {
   files: string[]
 }
 
+/** The secretary of the form: the CLI the user chose for it, and what was chosen for it. */
+export interface FormSecretary {
+  /** The CLI it runs on: "claude", "codex"… */
+  brand: string
+  /** What its CLI offers, as the form read it. */
+  catalog: AgentCatalog
+  choice: AgentChoice
+}
+
 /** The key of a name: names that differ only in case or spaces are the same name. */
 const nameKey = (name: string): string => name.trim().toLowerCase()
 

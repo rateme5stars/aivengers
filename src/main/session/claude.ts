@@ -11,7 +11,6 @@ import { spawn } from 'child_process'
 import type { Activity, AgentChange, AgentSetting, PermissionAsk } from '../../shared/api'
 import type { Located } from '../agents/agents'
 import { asObject, asText as textOf } from '../agents/catalog/collect'
-import { RULES_TOOL } from '../fence/explain'
 import { insideFence } from '../fence/machine'
 import type { Fence } from '../fence/rules'
 import type { AgentRoad, AgentToolsServer, Listener } from './agent'
@@ -157,7 +156,7 @@ export function fencedClaude(
 export function claudeTools(tools: AgentToolsServer): Pick<Options, 'mcpServers' | 'allowedTools'> {
   return {
     mcpServers: { [tools.name]: { type: 'http', url: tools.url, alwaysLoad: true } },
-    allowedTools: [`mcp__${tools.name}__${RULES_TOOL.name}`]
+    allowedTools: tools.tools.map((tool) => `mcp__${tools.name}__${tool}`)
   }
 }
 

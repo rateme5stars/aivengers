@@ -120,6 +120,16 @@ export interface AgentSetting {
   files?: string[]
 }
 
+/** The name of the secretary in every session that has one; no agent takes it. */
+export const SECRETARY_NAME = 'Secretary'
+
+/**
+ * The secretary of a session, as the user set it up: the CLI it runs on and
+ * what was chosen for it. It is no member of the discussion: it carries what
+ * the agents ask up to the user.
+ */
+export type SecretarySetting = Pick<AgentSetting, 'brand' | 'model' | 'effort' | 'mode'>
+
 /** What can change of an agent while the session runs. */
 export type AgentChange = Pick<AgentSetting, 'model' | 'effort' | 'mode'>
 
@@ -139,6 +149,8 @@ export interface StartRequest {
   files?: string[]
   /** The agents, with what the user chose for each. */
   agents: AgentSetting[]
+  /** The secretary, when the user chose one. */
+  secretary?: SecretarySetting
 }
 
 /**
@@ -157,6 +169,8 @@ export interface Session {
   title?: string
   /** Each with the product name of its CLI. */
   agents: (AgentSetting & { title: string })[]
+  /** The secretary, when the session has one: named SECRETARY_NAME, and not among `agents`. */
+  secretary?: AgentSetting & { title: string }
   /** When it started, as an ISO time. */
   startedAt: string
 }

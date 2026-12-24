@@ -13,6 +13,14 @@ const SESSION: Session = {
     { brand: 'claude', name: 'Planner', title: 'Claude Code', model: '', effort: '', mode: '' },
     { brand: 'agy', name: 'Critic', title: 'Antigravity', model: '', effort: '', mode: '' }
   ],
+  secretary: {
+    brand: 'grok',
+    name: 'Secretary',
+    title: 'Grok',
+    model: '',
+    effort: '',
+    mode: ''
+  },
   startedAt: '2026-12-24T12:00:00Z'
 }
 
@@ -61,6 +69,7 @@ function running(): {
   // what it is asked, and answers with the messages the test put in `next`.
   const mode: Mode = {
     fence: { projectAccess: 'read-only' },
+    toolsFor: () => [],
     messagesAtStart: (brief) =>
       brief.agents.map((agent) => ({ agent: agent.name, text: brief.goal })),
     messagesAfterAgentTurn: (agent, end, reply) => {
@@ -186,6 +195,28 @@ describe('Orchestrator', () => {
       'all: Planner=A plan in three steps. | Critic=Who buys the tea?'
     ])
     expect(lead.isAnyAgentInTurn()).toBe(false)
+  })
+
+  it('does not count the secretary among the agents that discuss', async () => {
+    const { lead, live, write, finishTurn, sent, told, next } = running()
+    lead.sendStartMessages(GOAL)
+    await settle()
+    // The secretary is not in sight before it starts.
+    expect(Object.keys(live.snapshot().agents)).toEqual(['Planner', 'Critic'])
+    next.afterEveryAgentTurn.push({ agent: 'Secretary', text: 'Merge these questions.' })
+
+    await finishTurn('Planner')
+    await finishTurn('Critic')
+    expect(sent.at(-1)).toEqual(['Secretary', 'Merge these questions.'])
+    expect(live.snapshot().agents.Secretary.status).toBe('working')
+    told.length = 0
+
+    write('Secretary', 'Done.')
+    await finishTurn('Secretary')
+
+    // The mode hears its turn end, but not that every agent ended again.
+    expect(told).toEqual(['Secretary done: Done.'])
+    expect(lead.readLastReplyOfEveryAgent().has('Secretary')).toBe(false)
   })
 
   it('counts a turn that failed or was stopped as ended, and says which', async () => {

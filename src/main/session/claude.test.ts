@@ -108,7 +108,7 @@ describe('openClaude', () => {
 
   it("gives Claude Code the app's tools, always in sight and used without asking", () => {
     const claude = fake(() => [])
-    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc' }
+    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc', tools: ['rules'] }
     openClaude(LOCATED, SETTING, '/w', { query: claude.query, tools })
     expect(claude.options().mcpServers).toEqual({
       aivengers: { type: 'http', url: tools.url, alwaysLoad: true }

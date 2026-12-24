@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useState } from 'react'
 import { ArrowLeft, Play, Sprout, Wrench } from 'lucide-react'
 import {
   MIN_AGENTS,
+  SECRETARY_NAME,
   type AgentCatalog,
   type Project,
   type Session,
@@ -27,7 +28,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { emptyFields, nameProblem, type FormAgent } from '@/lib/agent-choice'
+import { emptyFields, nameProblem, type FormAgent, type FormSecretary } from '@/lib/agent-choice'
 import { errorText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
@@ -108,6 +109,8 @@ export function ProjectScreen({
   const [files, setFiles] = useState<string[]>([])
   /** The agents of the session to start: as many as the user adds, on any CLI. */
   const [agents, setAgents] = useState<FormAgent[]>([])
+  /** The secretary of the session to start; null when the user chose none. */
+  const [secretary, setSecretary] = useState<FormSecretary | null>(null)
   /** While the main process checks a start. */
   const [busy, setBusy] = useState(false)
   /** Why the last start, opening or deletion failed, and which it was; null when none did. */
@@ -185,9 +188,15 @@ export function ProjectScreen({
         ? `Add ${MIN_AGENTS} agents or more.`
         : agents.some((agent) => nameProblem(agents, agent) !== undefined)
           ? 'Give each agent a name of its own.'
-          : agents.some((agent) => emptyFields(agent.catalog, agent.choice).length > 0)
-            ? 'Choose every field left empty.'
-            : undefined
+          : secretary !== null &&
+              agents.some(
+                (agent) => agent.name.trim().toLowerCase() === SECRETARY_NAME.toLowerCase()
+              )
+            ? `No agent can be called ${SECRETARY_NAME}: it is the name of the secretary.`
+            : agents.some((agent) => emptyFields(agent.catalog, agent.choice).length > 0) ||
+                (secretary !== null && emptyFields(secretary.catalog, secretary.choice).length > 0)
+              ? 'Choose every field left empty.'
+              : undefined
   const ready = missing === undefined
 
   function startSession(event: React.FormEvent): void {
@@ -207,14 +216,20 @@ export function ProjectScreen({
           // What only this agent is told and given, when there is something.
           ...(context.trim() === '' ? {} : { context }),
           ...(files.length === 0 ? {} : { files })
-        }))
+        })),
+        ...(secretary === null
+          ? {}
+          : { secretary: { brand: secretary.brand, ...secretary.choice } })
       })
       .then((result) =>
         'problems' in result
           ? showFailure('The session could not start', result.problems)
           : onStart(
               result.session,
-              Object.fromEntries(agents.map((agent) => [agent.brand, agent.catalog]))
+              Object.fromEntries([
+                ...agents.map((agent) => [agent.brand, agent.catalog]),
+                ...(secretary === null ? [] : [[secretary.brand, secretary.catalog]])
+              ])
             )
       )
       // Whatever goes wrong comes back in the same dialog.
@@ -249,6 +264,7 @@ export function ProjectScreen({
   function openSessionForm(): void {
     // The cards look for the CLIs again, and the user adds the agents anew.
     setAgents([])
+    setSecretary(null)
     setSetting(true)
   }
 
@@ -345,7 +361,14 @@ export function ProjectScreen({
         </Card>
 
         {/* Mounted each time the form opens: the agents are looked for anew. */}
-        {setting && <AgentCards agents={agents} setAgents={setAgents} />}
+        {setting && (
+          <AgentCards
+            agents={agents}
+            setAgents={setAgents}
+            secretary={secretary}
+            setSecretary={setSecretary}
+          />
+        )}
       </form>
 
       <AlertDialog open={found !== null} onOpenChange={(next) => !next && setFound(null)}>

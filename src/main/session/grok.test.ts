@@ -109,9 +109,11 @@ describe('openGrok', () => {
       title: tool,
       rawInput: { variant: 'MCPTool', tool_name: tool, tool_input: { path: '.env' } }
     })
-    expect(callsAppTool(call('aivengers__rules'), 'aivengers')).toBe(true)
-    expect(callsAppTool(call('other__rules'), 'aivengers')).toBe(false)
-    expect(callsAppTool({ kind: 'execute', rawInput: { command: 'ls' } }, 'aivengers')).toBe(false)
+    expect(callsAppTool(call('aivengers__rules'), 'aivengers', ['rules'])).toBe(true)
+    expect(callsAppTool(call('other__rules'), 'aivengers', ['rules'])).toBe(false)
+    expect(
+      callsAppTool({ kind: 'execute', rawInput: { command: 'ls' } }, 'aivengers', ['rules'])
+    ).toBe(false)
   })
 
   it('tells a read of the files the user gave the agent from any other call', () => {

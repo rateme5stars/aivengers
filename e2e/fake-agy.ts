@@ -12,6 +12,11 @@ import { basename, dirname, join } from 'node:path'
 //   message lists as given to every agent or to it alone, and the file of the
 //   session two folders above them, and notes which it could read;
 // - "read <path>" reads that file, and notes whether it could;
+// - the first message, when the goal says "with questions", gets two questions for the user
+//   in the form the app reads;
+// - one that starts "You are the secretary" merges the questions it lists that have the same
+//   words, and hands them in with the app's tool: first without the last one, which the app
+//   refuses, then all of them; it notes what the tool answered each time;
 // - the first after the conversation is resumed gets "I go on with our conversation.";
 // - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed:
 //   inside the app's fence the project is read-only, and it says the file was not made;
@@ -50,6 +55,43 @@ function readGiven(message: string): void {
   if (paths.length === 0) return
   for (const path of paths) tryRead(path)
   tryRead(join(dirname(dirname(dirname(paths[0]))), 'session.json'))
+}
+
+/** Calls a tool of the app, over HTTP, as a CLI would; gives what the tool answered. */
+async function callAppTool(
+  url: string,
+  name: string,
+  input: Record<string, unknown>
+): Promise<{ text: string; failed: boolean }> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: input }
+    })
+  })
+  const body = (await response.json()) as {
+    result?: { content?: { text?: string }[]; isError?: boolean }
+  }
+  return {
+    text: body.result?.content?.[0]?.text ?? JSON.stringify(body),
+    failed: body.result?.isError === true
+  }
+}
+
+/** The questions a message of the app lists for the secretary, merged where the words are the same. */
+function mergeListed(message: string): { text: string; sources: string[] }[] {
+  const block = message.split('<questions>\n')[1]?.split('\n</questions>')[0] ?? ''
+  const merged = new Map<string, string[]>()
+  for (const line of block.split('\n')) {
+    const [, id, text] = /^(.+?#\d+): (.*)$/.exec(line) ?? []
+    if (id === undefined) continue
+    merged.set(text, [...(merged.get(text) ?? []), id])
+  }
+  return [...merged].map(([text, sources]) => ({ text, sources }))
 }
 
 /** One JSON-RPC message, in either way. */
@@ -101,6 +143,8 @@ if (args[0] === '--help') {
 /** The Agent Client Protocol: one JSON-RPC message a line, on the standard input and output. */
 function acp(): void {
   let id = ''
+  /** Where the app's tools are, when the app gave them. */
+  let appTools: string | undefined
   let resumed = false
   let turns = 0
   /** What ends the turn the agent is in. */
@@ -174,6 +218,19 @@ function acp(): void {
       } else {
         say('Refused: ', 'I made nothing.')
       }
+    } else if (/You are the secretary/.test(message)) {
+      const merged = mergeListed(message)
+      if (appTools === undefined) {
+        note('submit no tools')
+      } else {
+        for (const questions of [merged.slice(0, -1), merged]) {
+          const answer = await callAppTool(appTools, 'submit_questions', { questions })
+          note(`submit ${answer.failed ? 'refused' : 'taken'} ${answer.text.split('\n')[0]}`)
+        }
+      }
+      say('Done.')
+    } else if (turns === 1 && !resumed && /with questions/.test(message)) {
+      say('Questions for the user:\n', '1. Who buys the tea?\n', '2. Is it sold abroad?')
     } else if (/^read \//.test(message)) {
       tryRead(message.slice('read '.length).trim())
       say('I tried ', 'to read it.')
@@ -204,8 +261,13 @@ function acp(): void {
       case 'session/new':
         id = `fake-${process.pid}`
         note(`new ${id}`)
-        for (const server of (params.mcpServers ?? []) as { name?: string; type?: string }[]) {
+        for (const server of (params.mcpServers ?? []) as {
+          name?: string
+          type?: string
+          url?: string
+        }[]) {
           note(`mcp ${server.name} ${server.type}`)
+          if (server.name === 'aivengers') appTools = server.url
         }
         return reply({ sessionId: id, ...opened() })
       case 'session/resume':

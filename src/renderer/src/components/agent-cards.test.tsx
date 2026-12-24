@@ -3,7 +3,7 @@ import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentCatalog, AgentRef, Api } from '@shared/api'
-import type { FormAgent } from '@/lib/agent-choice'
+import type { FormAgent, FormSecretary } from '@/lib/agent-choice'
 import { AgentCards } from './agent-cards'
 
 const CLIS: AgentRef[] = [
@@ -40,9 +40,22 @@ const agents = (): FormAgent[] => seen.mock.lastCall![0]
 /** The cards with the state of a form around them. */
 function Cards({ addsAgentsByItself }: { addsAgentsByItself?: boolean }): React.JSX.Element {
   const [own, setOwn] = useState<FormAgent[]>([])
+  const [secretary, setSecretary] = useState<FormSecretary | null>(null)
   seen(own)
-  return <AgentCards agents={own} setAgents={setOwn} addsAgentsByItself={addsAgentsByItself} />
+  seenSecretary(secretary)
+  return (
+    <AgentCards
+      agents={own}
+      setAgents={setOwn}
+      secretary={secretary}
+      setSecretary={setSecretary}
+      addsAgentsByItself={addsAgentsByItself}
+    />
+  )
 }
+
+/** Sees the secretary the form holds, at each render. */
+const seenSecretary = vi.fn<(secretary: FormSecretary | null) => void>()
 
 const card = (name: string): HTMLElement =>
   document.querySelector<HTMLElement>(`[data-agent="${name}"]`)!
@@ -82,9 +95,38 @@ describe('AgentCards', () => {
       }
     ])
 
+    // The first CLI read is the secretary too, every field chosen.
+    expect(seenSecretary.mock.lastCall![0]).toMatchObject({
+      brand: 'claude',
+      choice: { model: 'opus', effort: 'low', mode: 'plan' }
+    })
+
     // One the user removes does not come back.
     await user.click(remove)
     expect(agents()).toEqual([])
+  })
+
+  it('offers a secretary, none until the user chooses its CLI', async () => {
+    const user = userEvent.setup()
+    answer({})
+    render(<Cards />)
+
+    const section = await screen.findByRole('region', { name: 'Secretary' })
+    expect(seenSecretary.mock.lastCall![0]).toBeNull()
+    // No field of a secretary before one is chosen.
+    expect(within(section).queryByRole('combobox', { name: 'Model' })).not.toBeInTheDocument()
+
+    await user.click(within(section).getByRole('combobox', { name: 'CLI of the secretary' }))
+    // Only a CLI that is installed, and whose options were read, can be one.
+    expect(screen.queryByRole('option', { name: 'Antigravity' })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('option', { name: 'Claude Code' }))
+
+    // Only what the CLI says it uses is chosen: the rest waits for the user.
+    expect(seenSecretary.mock.lastCall![0]).toMatchObject({
+      brand: 'claude',
+      choice: { model: 'opus', effort: '', mode: '' }
+    })
+    expect(within(section).getByRole('combobox', { name: 'Permission mode' })).toBeInTheDocument()
   })
 
   it('shows the plan of an installed CLI, with no agent until the user adds one', async () => {

@@ -212,6 +212,38 @@ describe('SessionScreen', () => {
     expect(await navigator.clipboard.readText()).toBe('It is a **tea** shop.')
   })
 
+  it('shows the secretary in the side bar once it has started, with its chat', async () => {
+    const user = userEvent.setup()
+    show(vi.fn(), {
+      ...session,
+      secretary: {
+        brand: 'claude',
+        name: 'Secretary',
+        title: 'Claude Code',
+        model: 'haiku',
+        effort: '',
+        mode: ''
+      }
+    })
+    expect(screen.queryByRole('button', { name: 'Secretary' })).not.toBeInTheDocument()
+
+    act(() =>
+      push({
+        session: session.id,
+        version: version++,
+        agents: {
+          Planner: view('waiting', []),
+          Secretary: view('working', [{ kind: 'sent', text: 'Merge these questions.' }])
+        }
+      })
+    )
+
+    const secretary = screen.getByRole('button', { name: 'Secretary' })
+    expect(secretary.closest('li')).toHaveTextContent('working')
+    await user.click(secretary)
+    expect(screen.getByRole('log', { name: 'Activity of Secretary' })).toBeInTheDocument()
+  })
+
   it('asks the user, one request at a time, what the agents ask permission for', async () => {
     const user = userEvent.setup()
     show()

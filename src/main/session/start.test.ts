@@ -144,6 +144,33 @@ describe('startSession', () => {
     })
   })
 
+  it('takes the secretary the user chose, under its own name and outside the agents', async () => {
+    const secretary = { brand: 'grok', model: 'fast', effort: '', mode: '' }
+    const started = await startSession({ ...REQUEST, secretary }, place(['claude', 'agy', 'grok']))
+
+    expect('session' in started && started.session.secretary).toEqual({
+      ...secretary,
+      name: 'Secretary',
+      title: 'Grok'
+    })
+    expect('session' in started && started.session.agents).toHaveLength(3)
+
+    // Its CLI must be there too, and no agent takes its name.
+    expect(await startSession({ ...REQUEST, secretary }, place(['claude', 'agy']))).toEqual({
+      problems: ['Grok: the “grok” command is not installed.']
+    })
+    const named = [{ ...REQUEST.agents[0], name: 'secretary' }, ...REQUEST.agents.slice(1)]
+    expect(
+      await startSession({ ...REQUEST, agents: named, secretary }, place(['claude', 'agy', 'grok']))
+    ).toEqual({
+      problems: ['No agent can be called “Secretary”: it is the name of the secretary.']
+    })
+    // Without a secretary the name is free.
+    expect(
+      'session' in (await startSession({ ...REQUEST, agents: named }, place(['claude', 'agy'])))
+    ).toBe(true)
+  })
+
   it('needs two agents or more', async () => {
     const one = { ...REQUEST, agents: [REQUEST.agents[0]] }
     expect(await startSession(one, place(['claude']))).toEqual({

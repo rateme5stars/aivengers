@@ -92,7 +92,7 @@ describe('openAgy', () => {
   it("gives Antigravity the app's tools, and lets it call them without asking the user", async () => {
     const rpc = agy()
     const ask = vi.fn().mockResolvedValue(false)
-    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc' }
+    const tools = { name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc', tools: ['rules'] }
     await openAgy(LOCATED, SETTING, '/w', { connect: () => rpc, listen: { ask }, tools })
     expect(rpc.calls[1]).toEqual([
       'session/new',

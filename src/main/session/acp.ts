@@ -2,7 +2,6 @@ import { posix } from 'path'
 import type { AgentChange, PermissionAsk } from '../../shared/api'
 import { asList, asObject, asText } from '../agents/catalog/collect'
 import type { Rpc } from '../agents/json-lines'
-import { RULES_TOOL } from '../fence/explain'
 import { isInside, type Fence } from '../fence/rules'
 import type { AgentRoad, AgentToolsServer, Listener } from './agent'
 
@@ -42,12 +41,12 @@ export function acpAsk(call: unknown): PermissionAsk {
  * Whether a tool call is one of the app's own tools, on the server named
  * `server`: Antigravity names the server and the tool, Grok joins them.
  */
-export function callsAppTool(call: unknown, server: string): boolean {
+export function callsAppTool(call: unknown, server: string, tools: string[]): boolean {
   const input = asObject(asObject(call).rawInput)
-  const tool = RULES_TOOL.name
-  return (
-    (input.ServerName === server && input.ToolName === tool) ||
-    (input.variant === 'MCPTool' && input.tool_name === `${server}__${tool}`)
+  return tools.some(
+    (tool) =>
+      (input.ServerName === server && input.ToolName === tool) ||
+      (input.variant === 'MCPTool' && input.tool_name === `${server}__${tool}`)
   )
 }
 
@@ -135,7 +134,7 @@ export async function openAcp(
     // be read: they need nobody's leave.
     const allowed =
       cli.allows?.() === true ||
-      (tools !== undefined && callsAppTool(given.toolCall, tools.name)) ||
+      (tools !== undefined && callsAppTool(given.toolCall, tools.name, tools.tools)) ||
       readsGiven(given.toolCall, folders)
         ? true
         : listen.ask === undefined

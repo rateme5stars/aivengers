@@ -10,16 +10,38 @@ import { createServer, type IncomingMessage, type Server as Http, type ServerRes
 import type { AddressInfo } from 'net'
 import { RULES_TOOL } from '../fence/explain'
 
+/** What a tool answers the agent that called it. */
+export interface ToolAnswer {
+  text: string
+  /** The call was refused: the text says why. */
+  failed?: boolean
+}
+
+/** A tool the app gives one agent, beside the rules: what it is, and what a call of it does. */
+export interface AgentTool {
+  name: string
+  title: string
+  /** What the agent reads to know when and how to call it. */
+  description: string
+  /** What a call takes, as a JSON Schema of an object. */
+  inputSchema: { type: 'object'; properties?: Record<string, unknown>; required?: string[] }
+  call: (input: Record<string, unknown>) => ToolAnswer
+}
+
 /** What the app's tools tell one agent. */
 export interface AgentTools {
   /** The rules of its fence; for one path, what it can do with that path. */
   rules: (path?: string) => string
+  /** The tools only this agent has, beside the rules. */
+  more?: AgentTool[]
 }
 
 /** Where an agent reaches the app's tools, by the name of the server; `close` takes them back. */
 export interface ToolsEndpoint {
   name: string
   url: string
+  /** The names of the tools it has there. */
+  tools: string[]
   closeEndpoint: () => void
 }
 
@@ -55,6 +77,7 @@ export class AppTools {
     return {
       name: RULES_TOOL.server,
       url: `http://127.0.0.1:${port}/mcp/${secret}`,
+      tools: [RULES.name, ...(tools.more ?? []).map((tool) => tool.name)],
       closeEndpoint: () => this.agents.delete(secret)
     }
   }
@@ -91,8 +114,27 @@ export class AppTools {
       { name: RULES_TOOL.server, version: '1' },
       { capabilities: { tools: {} } }
     )
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [RULES] }))
+    const more = tools.more ?? []
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: [
+        RULES,
+        ...more.map(({ name, title, description, inputSchema }) => ({
+          name,
+          title,
+          description,
+          inputSchema
+        }))
+      ]
+    }))
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+      const own = more.find((tool) => tool.name === params.name)
+      if (own !== undefined) {
+        const answer = own.call(params.arguments ?? {})
+        return {
+          content: [{ type: 'text', text: answer.text }],
+          ...(answer.failed ? { isError: true } : {})
+        }
+      }
       if (params.name !== RULES.name) {
         return {
           content: [{ type: 'text', text: `No tool is called ${params.name}.` }],

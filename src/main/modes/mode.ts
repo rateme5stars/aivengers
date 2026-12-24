@@ -1,5 +1,6 @@
 import type { ModeFence } from '../fence/rules'
 import type { TurnEnd } from '../session/live'
+import type { AgentTool } from '../tools/server'
 
 /** What one agent alone is given when the session starts. */
 export interface AgentBrief {
@@ -38,6 +39,11 @@ export interface AgentMessage {
 export interface Mode {
   /** What the mode chooses of the fence the CLIs run in. */
   readonly fence: ModeFence
+  /**
+   * The tools one agent has beside the rules of the fence, by the name of the
+   * agent: a mode gives a role its own tools this way.
+   */
+  toolsFor(agent: string): AgentTool[]
   /** The messages that start the session. */
   messagesAtStart(brief: SessionBrief): AgentMessage[]
   /**
@@ -46,8 +52,10 @@ export interface Mode {
    */
   messagesAfterAgentTurn(agent: string, end: TurnEnd, reply: string): AgentMessage[]
   /**
-   * The messages to send when no agent is in a turn any more. `lastReplies`
-   * is all each agent wrote in its last turn, by the name of the agent.
+   * The messages to send when no agent that discusses is in a turn any more.
+   * `lastReplies` is all each of them wrote in its last turn, by the name of
+   * the agent. An agent with a role of its own, such as the secretary, is not
+   * among them, and the end of its turn does not bring this moment.
    */
   messagesAfterEveryAgentTurn(lastReplies: ReadonlyMap<string, string>): AgentMessage[]
 }

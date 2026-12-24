@@ -126,7 +126,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     const keep = (snapshot: SessionSnapshot): void =>
       store.saveSession({ session, agents: snapshot.agents, updatedAt: new Date().toISOString() })
     // Greenfield Discuss is the only mode for now: it says what the fence lets the agents do, and what is said.
-    const mode = new GreenfieldDiscuss()
+    const mode = new GreenfieldDiscuss(session.secretary?.name)
     const run = new LiveSession(
       session,
       (snapshot) => {
@@ -138,7 +138,8 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       roadOpener(
         mode.fence,
         () => recent.closedPaths(session.project.path),
-        (agent) => givenTo(session, agent.name)
+        (agent) => givenTo(session, agent.name),
+        (agent) => mode.toolsFor(agent.name)
       ),
       kept
     )
@@ -166,7 +167,8 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     const saved = await store.readSession(id)
     if (saved === undefined) return []
     const problems: string[] = []
-    for (const agent of saved.session.agents) {
+    const { agents, secretary } = saved.session
+    for (const agent of [...agents, ...(secretary === undefined ? [] : [secretary])]) {
       const conversation = saved.agents[agent.name]?.sessionId
       if (conversation === undefined) continue
       try {

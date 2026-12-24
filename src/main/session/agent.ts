@@ -25,6 +25,8 @@ export interface AgentRoad {
 export interface AgentToolsServer {
   name: string
   url: string
+  /** The names of its tools: the agent calls them without asking the user. */
+  tools: string[]
 }
 
 /** Hears what the CLI of an agent tells. */

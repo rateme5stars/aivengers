@@ -82,14 +82,17 @@ export class Orchestrator {
 
   /**
    * An agent ended its turn: asks the mode what to send now, and asks it
-   * again when no agent is in a turn any more. A closed session asks nothing.
+   * again when it is one of the agents that discuss and none of them is in
+   * a turn any more. A closed session asks nothing.
    */
   private handleAgentTurnEnd(agent: string, end: TurnEnd): void {
     if (this.sessionClosed) return
     this.agentsInTurn.delete(agent)
     const reply = this.live.readLastTurnReply(agent)
     this.sendMessages(this.mode.messagesAfterAgentTurn(agent, end, reply))
-    if (this.agentsInTurn.size > 0) return
+    // Only the agents that discuss count here: the secretary is not one of them.
+    const members = this.live.listAgentNames()
+    if (!members.includes(agent) || members.some((name) => this.agentsInTurn.has(name))) return
     this.sendMessages(this.mode.messagesAfterEveryAgentTurn(this.readLastReplyOfEveryAgent()))
   }
 }
