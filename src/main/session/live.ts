@@ -11,7 +11,7 @@ import { AGENTS, locateAgents } from '../agents/agents'
 import { posix } from 'path'
 import { fenceNote, fenceRules, pathRuleText } from '../fence/explain'
 import { buildFence, thisMachine, NEEDS, sandboxTool } from '../fence/machine'
-import type { Fence } from '../fence/rules'
+import type { Fence, ModeFence } from '../fence/rules'
 import { appTools, type AppTools, type ToolsEndpoint } from '../tools/server'
 import type { AgentRoad, Listener } from './agent'
 import { openAgy } from './agy'
@@ -83,14 +83,24 @@ export function withGivenFolders(
  * the user closed, as they are when it starts, and `givenOf` the folders of
  * the files the user gave the agent, which it reads. A new conversation
  * inside the fence starts with the note of the fence; one that goes on has
- * it already.
+ * it already. `modeFence` is the part of the fence the mode of the session
+ * chooses, such as whether the agents change the files of the project.
  */
 export function roadOpener(
+  modeFence: ModeFence,
   closedOf: () => Promise<ClosedPath[]> = async () => [],
   givenOf: (agent: SessionAgent) => string[] = () => []
 ): Opener {
   return async (agent, cwd, listen, resume) => {
-    const { road, fence, tools } = await openAgentCli(agent, cwd, listen, closedOf, givenOf, resume)
+    const { road, fence, tools } = await openAgentCli(
+      agent,
+      cwd,
+      listen,
+      modeFence,
+      closedOf,
+      givenOf,
+      resume
+    )
     if (fence === undefined) return road
     return withFirstNote(
       road,
@@ -105,6 +115,7 @@ async function openAgentCli(
   agent: SessionAgent,
   cwd: string,
   listen: Listener,
+  modeFence: ModeFence,
   closedOf: () => Promise<ClosedPath[]>,
   givenOf: (agent: SessionAgent) => string[],
   resume?: string
@@ -120,7 +131,7 @@ async function openAgentCli(
     needs === undefined || sandboxTool() === undefined
       ? undefined
       : withGivenFolders(
-          buildFence(cwd, await closedOf(), needs, [located.file], located.env),
+          buildFence(cwd, await closedOf(), needs, [located.file], located.env, modeFence),
           given
         )
   // Inside the fence, the agent can ask the app for its rules.
@@ -157,9 +168,6 @@ async function openAgentCli(
     throw error
   }
 }
-
-/** The road to each CLI, inside a fence that closes no path of the project. */
-export const openRoad: Opener = roadOpener()
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
@@ -217,7 +225,7 @@ export class LiveSession {
   constructor(
     private readonly session: Session,
     private readonly publish: (snapshot: SessionSnapshot) => void,
-    private readonly open: Opener = openRoad,
+    private readonly open: Opener,
     kept: Record<string, AgentView> = {}
   ) {
     for (const { name, model, effort, mode } of session.agents) {

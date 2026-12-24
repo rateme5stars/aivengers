@@ -16,7 +16,9 @@ import { listAgents } from './agents/agents'
 import { readCatalog } from './agents/catalog/catalog'
 import { sandboxTool } from './fence/machine'
 import { emptyFolder, folderContents, listFolder, neverEmptied } from './folders'
-import { Orchestrator, type SessionBrief } from './orchestrator/orchestrator'
+import { GreenfieldDiscuss } from './modes/greenfield-discuss/greenfield-discuss'
+import type { SessionBrief } from './modes/mode'
+import { Orchestrator } from './orchestrator/orchestrator'
 import { forgetConversation } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
 import { startSession } from './session/start'
@@ -88,6 +90,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       sharedFiles: (session.files ?? []).map((name) => join(shared, name)),
       agents: session.agents.map((agent) => ({
         name: agent.name,
+        cli: agent.title,
         ...(agent.context === undefined ? {} : { privateContext: agent.context }),
         privateFiles: (agent.files ?? []).map((name) => join(own.get(agent.name)!, name))
       }))
@@ -122,6 +125,8 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     }
     const keep = (snapshot: SessionSnapshot): void =>
       store.saveSession({ session, agents: snapshot.agents, updatedAt: new Date().toISOString() })
+    // Greenfield Discuss is the only mode for now: it says what the fence lets the agents do, and what is said.
+    const mode = new GreenfieldDiscuss()
     const run = new LiveSession(
       session,
       (snapshot) => {
@@ -131,12 +136,13 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       // Each CLI starts inside the fence of the project, as the user ticked it then.
       // Each agent reads the files it was given.
       roadOpener(
+        mode.fence,
         () => recent.closedPaths(session.project.path),
         (agent) => givenTo(session, agent.name)
       ),
       kept
     )
-    const live: Running = { session, run, lead: new Orchestrator(run) }
+    const live: Running = { session, run, lead: new Orchestrator(run, mode) }
     lives.set(session.id, live)
     keep(run.snapshot())
     return live
@@ -266,7 +272,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         await store.discardSession(result.session)
         return { problems: [`The files could not be copied: ${errorMessage(error)}`] }
       }
-      begin(session).lead.sendGoalToEveryAgent(briefOf(session))
+      begin(session).lead.sendStartMessages(briefOf(session))
       return { session }
     },
     sendUserMessage: async (session, agent, text) =>

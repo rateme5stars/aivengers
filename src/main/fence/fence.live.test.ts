@@ -61,7 +61,8 @@ describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
           [{ path: 'closed' }, { path: '.env' }],
           NEEDS[brand],
           [located.file],
-          located.env
+          located.env,
+          { projectAccess: 'read-only' }
         )
         fence.roots.push(people)
         const heard: Activity[] = []

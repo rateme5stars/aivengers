@@ -36,10 +36,21 @@ export interface Opening {
   given?: boolean
 }
 
+/**
+ * What a mode chooses of the fence. All the rest is the same for every mode,
+ * and no mode opens it: personal data outside the project, the files of
+ * secrets, the paths the user closed, the sockets that sign in or start
+ * containers.
+ */
+export interface ModeFence {
+  /** Whether the agents only read the files of the project, or change them too. */
+  projectAccess: 'read-only' | 'read-write'
+}
+
 export interface Fence {
   /** The real path of the project folder. */
   project: string
-  /** The agents change no file of the project: the app writes for them. */
+  /** The agents change no file of the project: the mode chose `read-only`. */
   readonly: boolean
   closed: Closed[]
   /** What the CLI needs outside the project: its own files, its program, the tools. */

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { buildFence, insideFence, NEEDS, sandboxTool, secretsIn, type Machine } from './machine'
+import type { ModeFence } from './rules'
+
+const READ_ONLY: ModeFence = { projectAccess: 'read-only' }
 
 /** A Mac with a few links and folders, as the tests need it. */
 function mac(files: Record<string, string> = {}): Machine {
@@ -31,6 +34,7 @@ describe('the fence of an agent on this machine', () => {
       NEEDS.claude,
       ['/Users/ann/.local/bin/claude'],
       env,
+      READ_ONLY,
       mac()
     )
     expect(fence.project).toBe('/Users/ann/shop')
@@ -63,7 +67,7 @@ describe('the fence of an agent on this machine', () => {
       ...mac(),
       realPath: (path) => (path === '/var/folders/x/y/T/' ? '/private/var/folders/x/y/T' : path)
     }
-    const fence = buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, machine)
+    const fence = buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, READ_ONLY, machine)
     expect(fence.readonly).toBe(true)
     // The user's own, and its caches beside it on macOS.
     expect(fence.temp).toEqual([
@@ -99,7 +103,15 @@ describe('the fence of an agent on this machine', () => {
       '/Users/ann/shop/keys/k.pem'
     ])
     // A folder the user closed holds them already.
-    const fence = buildFence('/Users/ann/shop', [{ path: 'keys' }], NEEDS.grok, [], env, machine)
+    const fence = buildFence(
+      '/Users/ann/shop',
+      [{ path: 'keys' }],
+      NEEDS.grok,
+      [],
+      env,
+      READ_ONLY,
+      machine
+    )
     expect(fence.closed.map((one) => one.path).sort()).toEqual([
       '/Users/ann/shop/.env',
       '/Users/ann/shop/app/server.key',
@@ -111,7 +123,7 @@ describe('the fence of an agent on this machine', () => {
 
   it('never opens the folder of another CLI, even when the PATH leads there', () => {
     const path = { ...env, PATH: `/Users/ann/.grok/bin:/Users/ann/.config/tool/bin:${env.PATH}` }
-    const claude = buildFence('/Users/ann/shop', [], NEEDS.claude, [], path, mac())
+    const claude = buildFence('/Users/ann/shop', [], NEEDS.claude, [], path, READ_ONLY, mac())
     const opened = claude.open.map((one) => one.path)
     // Grok's login lies in ~/.grok: Claude Code never reads it.
     expect(opened.filter((one) => one.startsWith('/Users/ann/.grok'))).toEqual([])
@@ -119,7 +131,7 @@ describe('the fence of an agent on this machine', () => {
     expect(opened).toContain('/Users/ann/.config/tool')
     expect(opened).not.toContain('/Users/ann/.config')
     // Grok's own agent has its folder, to write.
-    const grok = buildFence('/Users/ann/shop', [], NEEDS.grok, [], path, mac())
+    const grok = buildFence('/Users/ann/shop', [], NEEDS.grok, [], path, READ_ONLY, mac())
     expect(grok.open).toContainEqual({ path: '/Users/ann/.grok', write: true })
     // A folder another CLI was moved to stays closed too.
     const moved = {
@@ -128,31 +140,37 @@ describe('the fence of an agent on this machine', () => {
       PATH: '/Users/ann/tools/codex/bin'
     }
     expect(
-      buildFence('/Users/ann/shop', [], NEEDS.claude, [], moved, mac()).open
+      buildFence('/Users/ann/shop', [], NEEDS.claude, [], moved, READ_ONLY, mac()).open
     ).not.toContainEqual(expect.objectContaining({ path: '/Users/ann/tools/codex' }))
   })
 
   it('closes the socket that DOCKER_HOST names', () => {
     const docker = { ...env, DOCKER_HOST: 'unix:///opt/engine/docker.sock' }
-    expect(buildFence('/Users/ann/shop', [], NEEDS.grok, [], docker, mac()).sockets).toContainEqual(
-      {
-        path: '/opt/engine/docker.sock',
-        dir: false
-      }
-    )
+    expect(
+      buildFence('/Users/ann/shop', [], NEEDS.grok, [], docker, READ_ONLY, mac()).sockets
+    ).toContainEqual({
+      path: '/opt/engine/docker.sock',
+      dir: false
+    })
   })
 
   it('keeps the keychain closed to a CLI that keeps its login in a file', () => {
-    const codex = buildFence('/Users/ann/shop', [], NEEDS.codex, [], env, mac())
+    const codex = buildFence('/Users/ann/shop', [], NEEDS.codex, [], env, READ_ONLY, mac())
     expect(codex.keychain).toBe(false)
     expect(codex.open.map((one) => one.path)).not.toContain('/Users/ann/Library/Keychains')
     // Unless its settings say so.
     const keyring = mac({
       '/Users/ann/.codex/config.toml': 'cli_auth_credentials_store = "keyring"\n'
     })
-    expect(buildFence('/Users/ann/shop', [], NEEDS.codex, [], env, keyring).keychain).toBe(true)
-    expect(buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, mac()).keychain).toBe(false)
-    expect(buildFence('/Users/ann/shop', [], NEEDS.agy, [], env, mac()).keychain).toBe(true)
+    expect(
+      buildFence('/Users/ann/shop', [], NEEDS.codex, [], env, READ_ONLY, keyring).keychain
+    ).toBe(true)
+    expect(buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, READ_ONLY, mac()).keychain).toBe(
+      false
+    )
+    expect(buildFence('/Users/ann/shop', [], NEEDS.agy, [], env, READ_ONLY, mac()).keychain).toBe(
+      true
+    )
   })
 
   it('opens the folder a CLI was moved to', () => {
@@ -162,6 +180,7 @@ describe('the fence of an agent on this machine', () => {
       NEEDS.codex,
       [],
       { ...env, CODEX_HOME: '/Users/ann/work/codex' },
+      READ_ONLY,
       mac()
     )
     expect(moved.open).toContainEqual({ path: '/Users/ann/work/codex', write: true })
@@ -179,6 +198,7 @@ describe('the fence of an agent on this machine', () => {
       NEEDS.grok,
       [],
       env,
+      READ_ONLY,
       mac()
     )
     expect(fence.closed).toEqual([
@@ -196,6 +216,7 @@ describe('the fence of an agent on this machine', () => {
       NEEDS.grok,
       ['/Users/ann/shop/bin/tool'],
       { PATH: '/Users/ann/bin/..:/Users/ann/shop/bin' },
+      READ_ONLY,
       mac()
     )
     const paths = fence.open.map((one) => one.path)
@@ -207,7 +228,7 @@ describe('the fence of an agent on this machine', () => {
   it('hides the sockets of the session on Linux, unless the login is in the Secret Service', () => {
     const linux: Machine = { ...mac(), platform: 'linux', home: '/home/ann' }
     const linuxEnv = { PATH: '/usr/bin', XDG_RUNTIME_DIR: '/run/user/1000' }
-    const grok = buildFence('/home/ann/shop', [], NEEDS.grok, [], linuxEnv, linux)
+    const grok = buildFence('/home/ann/shop', [], NEEDS.grok, [], linuxEnv, READ_ONLY, linux)
     expect(grok.roots).toContain('/home')
     // Docker's socket in the closed folder needs nothing more.
     expect(grok.sockets).toEqual([
@@ -215,7 +236,7 @@ describe('the fence of an agent on this machine', () => {
       { path: '/var/run/docker.sock', dir: false },
       { path: '/run/podman/podman.sock', dir: false }
     ])
-    const agy = buildFence('/home/ann/shop', [], NEEDS.agy, [], linuxEnv, linux)
+    const agy = buildFence('/home/ann/shop', [], NEEDS.agy, [], linuxEnv, READ_ONLY, linux)
     // The folder stays open for the Secret Service: Docker and Podman of the user close one by one.
     expect(agy.sockets).toEqual([
       { path: '/var/run/docker.sock', dir: false },
@@ -224,12 +245,26 @@ describe('the fence of an agent on this machine', () => {
       { path: '/run/user/1000/podman/podman.sock', dir: false }
     ])
     // Claude Code keeps its login in its own folder on Linux.
-    expect(buildFence('/home/ann/shop', [], NEEDS.claude, [], linuxEnv, linux).keychain).toBe(false)
+    expect(
+      buildFence('/home/ann/shop', [], NEEDS.claude, [], linuxEnv, READ_ONLY, linux).keychain
+    ).toBe(false)
+  })
+
+  it('lets the agents change the project only when the mode chose it', () => {
+    const fence = (mode: ModeFence): ReturnType<typeof buildFence> =>
+      buildFence('/Users/ann/shop', [{ path: 'keys' }], NEEDS.grok, [], env, mode, mac())
+    const reads = fence({ projectAccess: 'read-only' })
+    const writes = fence({ projectAccess: 'read-write' })
+
+    expect(reads.readonly).toBe(true)
+    expect(writes.readonly).toBe(false)
+    // All the rest is the same, whatever the mode chose.
+    expect({ ...writes, readonly: true }).toEqual(reads)
   })
 
   it('starts the program as it is where the system has no sandbox', () => {
     expect(sandboxTool('win32')).toBeUndefined()
-    const fence = buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, mac())
+    const fence = buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, READ_ONLY, mac())
     expect(insideFence(fence, 'grok', ['agent'], 'win32')).toEqual({
       file: 'grok',
       args: ['agent']
@@ -238,7 +273,7 @@ describe('the fence of an agent on this machine', () => {
   })
 
   it.runIf(process.platform === 'darwin')('starts the program in sandbox-exec on macOS', () => {
-    const fence = buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, mac())
+    const fence = buildFence('/Users/ann/shop', [], NEEDS.grok, [], env, READ_ONLY, mac())
     const wrapped = insideFence(fence, '/bin/echo', ['hi'], 'darwin')
     expect(wrapped.file).toBe('/usr/bin/sandbox-exec')
     expect(wrapped.args.slice(-2)).toEqual(['/bin/echo', 'hi'])

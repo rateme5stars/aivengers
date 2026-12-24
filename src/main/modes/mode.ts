@@ -1,0 +1,53 @@
+import type { ModeFence } from '../fence/rules'
+import type { TurnEnd } from '../session/live'
+
+/** What one agent alone is given when the session starts. */
+export interface AgentBrief {
+  /** The name of the agent in the session. */
+  name: string
+  /** The CLI behind the agent, as the user knows it: "Claude Code". */
+  cli: string
+  /** What only this agent is told; the others do not see it. */
+  privateContext?: string
+  /** The files only this agent was given, each by its whole path. */
+  privateFiles?: string[]
+}
+
+/** What the user gave when the session starts. */
+export interface SessionBrief {
+  /** What the user wants, as typed: every agent gets it. */
+  goal: string
+  /** The files every agent was given, each by its whole path. */
+  sharedFiles?: string[]
+  /** What each agent alone is given. */
+  agents: AgentBrief[]
+}
+
+/** A message for one agent: it opens a turn of that agent. */
+export interface AgentMessage {
+  /** The name of the agent the message is for. */
+  agent: string
+  text: string
+}
+
+/**
+ * A way to work in a session, such as Greenfield Discuss: the rules of the game. A mode
+ * decides what is said, to whom and when; it sends nothing itself. The
+ * orchestrator asks it at each moment below and sends what it answers.
+ */
+export interface Mode {
+  /** What the mode chooses of the fence the CLIs run in. */
+  readonly fence: ModeFence
+  /** The messages that start the session. */
+  messagesAtStart(brief: SessionBrief): AgentMessage[]
+  /**
+   * The messages to send when one agent ended its turn: it is done, it
+   * failed, or it was stopped. `reply` is all it wrote in that turn.
+   */
+  messagesAfterAgentTurn(agent: string, end: TurnEnd, reply: string): AgentMessage[]
+  /**
+   * The messages to send when no agent is in a turn any more. `lastReplies`
+   * is all each agent wrote in its last turn, by the name of the agent.
+   */
+  messagesAfterEveryAgentTurn(lastReplies: ReadonlyMap<string, string>): AgentMessage[]
+}
