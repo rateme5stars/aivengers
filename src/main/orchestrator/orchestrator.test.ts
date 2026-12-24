@@ -44,11 +44,51 @@ function running(): {
 const settle = (): Promise<void> => new Promise((done) => setTimeout(done))
 
 describe('Orchestrator', () => {
-  it('sends nothing by itself', async () => {
+  it('sends nothing before it is told to', async () => {
     const { sent } = running()
     await settle()
 
     expect(sent).toEqual([])
+  })
+
+  it('gives every agent the goal when the session starts, at once', async () => {
+    const { lead, live, sent } = running()
+
+    lead.sendGoalToEveryAgent({
+      goal: 'A shop that sells tea.',
+      agents: [{ name: 'Planner' }, { name: 'Critic' }]
+    })
+    await settle()
+
+    expect(sent).toEqual([
+      ['Planner', 'A shop that sells tea.'],
+      ['Critic', 'A shop that sells tea.']
+    ])
+    expect(live.snapshot().agents.Planner.status).toBe('working')
+    expect(live.snapshot().agents.Critic.status).toBe('working')
+  })
+
+  it('gives each agent the shared files, and its own context and files only', async () => {
+    const { lead, sent } = running()
+
+    lead.sendGoalToEveryAgent({
+      goal: 'A shop that sells tea.',
+      sharedFiles: ['/data/shared/mockup.png'],
+      agents: [
+        { name: 'Planner', privateContext: 'You lead.', privateFiles: ['/data/planner/spec.md'] },
+        { name: 'Critic' }
+      ]
+    })
+    await settle()
+
+    const [planner, critic] = sent.map(([, text]) => text)
+    expect(planner).toContain('A shop that sells tea.')
+    expect(planner).toContain('/data/shared/mockup.png')
+    expect(planner).toContain('Only for you; the other agents do not see this:\nYou lead.')
+    expect(planner).toContain('/data/planner/spec.md')
+    expect(critic).toContain('/data/shared/mockup.png')
+    expect(critic).not.toContain('You lead.')
+    expect(critic).not.toContain('/data/planner/spec.md')
   })
 
   it('passes a message of the user on to the agent it is for', async () => {

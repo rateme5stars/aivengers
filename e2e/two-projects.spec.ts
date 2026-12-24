@@ -26,8 +26,7 @@ async function start(page: Page, goal: string): Promise<void> {
   await page.getByRole('button', { name: 'Start session' }).click()
 }
 
-// Waits for the orchestrator: for now a session that starts sends the agents nothing.
-test.fixme('two projects run a session each, at once, in tabs of their own', async () => {
+test('two projects run a session each, at once, in tabs of their own', async () => {
   test.setTimeout(120_000)
   const home = await makeHome()
   const shop = await home.folder('tea-shop')

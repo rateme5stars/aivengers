@@ -39,8 +39,7 @@ test('a project can be renamed, and removed from the list without touching its f
   }
 })
 
-// Waits for the orchestrator: for now a session that starts sends the agents nothing.
-test.fixme('a project removed from the list takes its sessions and their conversations with it', async () => {
+test('a project removed from the list takes its sessions and their conversations with it', async () => {
   test.setTimeout(120_000)
   const home = await makeHome()
   const project = await home.folder('tea-shop')

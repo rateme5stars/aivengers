@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { realpath, stat } from 'fs/promises'
 import { homedir } from 'os'
+import { join } from 'path'
 import {
   API_METHODS,
   channelOf,
@@ -15,7 +16,7 @@ import { listAgents } from './agents/agents'
 import { readCatalog } from './agents/catalog/catalog'
 import { sandboxTool } from './fence/machine'
 import { emptyFolder, folderContents, listFolder, neverEmptied } from './folders'
-import { Orchestrator } from './orchestrator/orchestrator'
+import { Orchestrator, type SessionBrief } from './orchestrator/orchestrator'
 import { forgetConversation } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
 import { startSession } from './session/start'
@@ -76,6 +77,21 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       ...(session.files?.length ? [store.uploadsFolderOf(session, SHARED)] : []),
       ...(agent?.files?.length ? [ownFolders(session).get(name)!] : [])
     ]
+  }
+
+  /** What the user gave for a session, for the one that leads it: each file by its whole path. */
+  function briefOf(session: Session): SessionBrief {
+    const shared = store.uploadsFolderOf(session, SHARED)
+    const own = ownFolders(session)
+    return {
+      goal: session.goal,
+      sharedFiles: (session.files ?? []).map((name) => join(shared, name)),
+      agents: session.agents.map((agent) => ({
+        name: agent.name,
+        ...(agent.context === undefined ? {} : { privateContext: agent.context }),
+        privateFiles: (agent.files ?? []).map((name) => join(own.get(agent.name)!, name))
+      }))
+    }
   }
 
   /** Copies what the user gave with the goal into the session, each agent's own apart. */
@@ -250,8 +266,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         await store.discardSession(result.session)
         return { problems: [`The files could not be copied: ${errorMessage(error)}`] }
       }
-      // No agent is told anything yet: the goal and what came with it wait for the one that leads.
-      begin(session)
+      begin(session).lead.sendGoalToEveryAgent(briefOf(session))
       return { session }
     },
     sendUserMessage: async (session, agent, text) =>
