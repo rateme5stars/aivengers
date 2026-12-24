@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Session } from '../../shared/api'
-import type { AgentRoad } from '../session/agent'
+import type { AgentRoad, Listener } from '../session/agent'
 import { LiveSession, type Opener } from '../session/live'
 import { Orchestrator } from './orchestrator'
 
@@ -27,7 +27,9 @@ function running(): {
   road: Record<'stopTurn' | 'closeCli', ReturnType<typeof vi.fn>>
   /** Ends the turn an agent is in: well, or with the error of its CLI. */
   finishTurn: (agent: string, error?: string) => Promise<void>
-  /** What the orchestrator told, in order: "Planner done", "all: Planner done, Critic failed". */
+  /** An agent writes a piece of its answer, during its turn. */
+  write: (agent: string, text: string) => void
+  /** What the orchestrator told, in order: "Planner done: <reply>", "all: Planner=<reply> | Critic=<reply>". */
   told: string[]
 } {
   const sent: [string, string][] = []
@@ -37,7 +39,9 @@ function running(): {
   >()
   const told: string[] = []
   const road = { stopTurn: vi.fn(async () => {}), closeCli: vi.fn() }
-  const open: Opener = async (agent) => {
+  const listeners = new Map<string, Listener>()
+  const open: Opener = async (agent, _cwd, listen) => {
+    listeners.set(agent.name, listen)
     const opened: AgentRoad = {
       sendMessage: (text) => {
         sent.push([agent.name, text])
@@ -50,9 +54,9 @@ function running(): {
   }
   const live = new LiveSession(SESSION, () => {}, open)
   const lead = new Orchestrator(live, {
-    onAgentTurnEnded: (agent, end) => told.push(`${agent} ${end.outcome}`),
-    onEveryAgentTurnEnded: (lastEnds) =>
-      told.push(`all: ${[...lastEnds].map(([agent, end]) => `${agent} ${end.outcome}`).join(', ')}`)
+    onAgentTurnEnded: (agent, end, reply) => told.push(`${agent} ${end.outcome}: ${reply}`),
+    onEveryAgentTurnEnded: (lastReplies) =>
+      told.push(`all: ${[...lastReplies].map(([agent, reply]) => `${agent}=${reply}`).join(' | ')}`)
   })
   const finishTurn = async (agent: string, error?: string): Promise<void> => {
     const turn = turns.get(agent)!
@@ -60,7 +64,9 @@ function running(): {
     else turn.reject(new Error(error))
     await settle()
   }
-  return { lead, live, sent, road, finishTurn, told }
+  const write = (agent: string, text: string): void =>
+    listeners.get(agent)!.activity({ kind: 'text', text })
+  return { lead, live, sent, road, write, finishTurn, told }
 }
 
 const GOAL = { goal: 'A shop that sells tea.', agents: [{ name: 'Planner' }, { name: 'Critic' }] }
@@ -116,50 +122,75 @@ describe('Orchestrator', () => {
     expect(critic).not.toContain('/data/planner/spec.md')
   })
 
-  it('tells when each agent ends its turn, and when every agent has ended', async () => {
-    const { lead, finishTurn, told } = running()
+  it('tells when each agent ends its turn, with all the agent wrote in it', async () => {
+    const { lead, write, finishTurn, told } = running()
     lead.sendGoalToEveryAgent(GOAL)
     await settle()
     expect(lead.isAnyAgentInTurn()).toBe(true)
 
+    write('Critic', 'I read the goal.')
+    write('Critic', 'Who buys the tea?')
     await finishTurn('Critic')
-    expect(told).toEqual(['Critic done'])
-    expect(lead.isAnyAgentInTurn()).toBe(true)
 
+    expect(told).toEqual(['Critic done: I read the goal.\n\nWho buys the tea?'])
+    expect(lead.isAnyAgentInTurn()).toBe(true)
+  })
+
+  it('tells when every agent has ended, with the last reply of each', async () => {
+    const { lead, write, finishTurn, told } = running()
+    lead.sendGoalToEveryAgent(GOAL)
+    await settle()
+
+    write('Critic', 'Who buys the tea?')
+    await finishTurn('Critic')
+    write('Planner', 'A plan in three steps.')
     await finishTurn('Planner')
-    expect(told).toEqual(['Critic done', 'Planner done', 'all: Critic done, Planner done'])
+
+    expect(told).toEqual([
+      'Critic done: Who buys the tea?',
+      'Planner done: A plan in three steps.',
+      'all: Planner=A plan in three steps. | Critic=Who buys the tea?'
+    ])
     expect(lead.isAnyAgentInTurn()).toBe(false)
   })
 
   it('counts a turn that failed or was stopped as ended, and says which', async () => {
-    const { lead, finishTurn, told } = running()
+    const { lead, write, finishTurn, told } = running()
     lead.sendGoalToEveryAgent(GOAL)
     await settle()
 
     await finishTurn('Planner', 'The CLI is out of credit.')
+    write('Critic', 'I start.')
     await lead.stopAgentTurn('Critic')
     await finishTurn('Critic')
 
     expect(told).toEqual([
-      'Planner failed',
-      'Critic stopped',
-      'all: Planner failed, Critic stopped'
+      'Planner failed: ',
+      'Critic stopped: I start.',
+      'all: Planner= | Critic=I start.'
     ])
   })
 
-  it('tells again after a later turn, with the last end of each agent', async () => {
-    const { lead, finishTurn, told } = running()
+  it('tells again after a later turn: the reply of that turn replaces the one before', async () => {
+    const { lead, write, finishTurn, told } = running()
     lead.sendGoalToEveryAgent(GOAL)
     await settle()
+    write('Planner', 'A plan in three steps.')
     await finishTurn('Planner')
-    await finishTurn('Critic', 'The CLI is out of credit.')
+    write('Critic', 'Who buys the tea?')
+    await finishTurn('Critic')
     told.length = 0
 
-    lead.sendUserMessage('Critic', 'Try again.')
+    lead.sendUserMessage('Critic', 'Shops buy it.')
     await settle()
+    write('Critic', 'Then I agree.')
     await finishTurn('Critic')
 
-    expect(told).toEqual(['Critic done', 'all: Planner done, Critic done'])
+    expect(told).toEqual([
+      'Critic done: Then I agree.',
+      'all: Planner=A plan in three steps. | Critic=Then I agree.'
+    ])
+    expect(lead.readLastReplyOfEveryAgent().get('Critic')).toBe('Then I agree.')
   })
 
   it('follows no turn when the message could not go', async () => {

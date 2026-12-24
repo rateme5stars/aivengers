@@ -190,6 +190,35 @@ describe('LiveSession', () => {
     expect(session.snapshot().agents.Planner.setting.model).toBe('opus')
   })
 
+  it('gathers all an agent wrote in its last turn, and only that turn', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+    expect(session.readLastTurnReply('Planner')).toBe('')
+
+    session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.activity({ kind: 'text', text: 'I look first.' })
+    turns[0].listen.activity({ kind: 'tool', tool: 'Read', detail: 'package.json' })
+    turns[0].listen.activity({ kind: 'text', text: 'It is a shop.' })
+    // While the turn runs: what was written so far.
+    expect(session.readLastTurnReply('Planner')).toBe('I look first.\n\nIt is a shop.')
+    turns[0].answer('It is a shop.')
+    await settle()
+    expect(session.readLastTurnReply('Planner')).toBe('I look first.\n\nIt is a shop.')
+
+    session.agent('Planner').sendMessage('And who buys?')
+    await settle()
+    expect(session.readLastTurnReply('Planner')).toBe('')
+    turns[1].listen.activity({ kind: 'text', text: 'Shops.' })
+    turns[1].answer('Shops.')
+    await settle()
+
+    expect(session.readLastTurnReply('Planner')).toBe('Shops.')
+    expect(session.readLastTurnReply('Critic')).toBe('')
+    expect(() => session.readLastTurnReply('Nobody')).toThrow('No agent of the session')
+    expect(session.listAgentNames()).toEqual(['Planner', 'Critic'])
+  })
+
   it('opens the agent in the project folder with its first message, and shows the turn', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)

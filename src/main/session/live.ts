@@ -238,6 +238,27 @@ export class LiveSession {
     return { session: this.session.id, version: this.version, agents: structuredClone(this.views) }
   }
 
+  /**
+   * All an agent wrote in its last turn, in order, with an empty line between
+   * two pieces. The last turn starts at the last message the agent was sent:
+   * while the agent still works, it is what the agent wrote so far. Empty
+   * when the agent wrote nothing, or had no turn yet.
+   */
+  readLastTurnReply(name: string): string {
+    const view = this.views[name]
+    if (view === undefined) throw new Error(`No agent of the session is called ${name}.`)
+    const lastSent = view.activity.findLastIndex((entry) => entry.kind === 'sent')
+    return view.activity
+      .slice(lastSent + 1)
+      .flatMap((entry) => (entry.kind === 'text' ? [entry.text] : []))
+      .join('\n\n')
+  }
+
+  /** The names of the agents of the session, in their order. */
+  listAgentNames(): string[] {
+    return this.session.agents.map((agent) => agent.name)
+  }
+
   /** Tells the window of a change. */
   private publishChange(): void {
     this.version += 1

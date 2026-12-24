@@ -23,14 +23,17 @@ export interface SessionBrief {
 
 /** Who is told when turns end. Each part only when someone wants to know. */
 export interface TurnListener {
-  /** One agent ended its turn: it is done, it failed, or it was stopped. */
-  onAgentTurnEnded?(agent: string, end: TurnEnd): void
+  /**
+   * One agent ended its turn: it is done, it failed, or it was stopped.
+   * `reply` is all it wrote in that turn.
+   */
+  onAgentTurnEnded?(agent: string, end: TurnEnd, reply: string): void
   /**
    * No agent is in a turn any more: the last one that worked has just ended.
-   * Gives how the last turn of each agent ended, by the name of the agent;
-   * an agent that had no turn yet is not in it.
+   * Gives all each agent wrote in its last turn, by the name of the agent;
+   * empty for an agent that wrote nothing or had no turn yet.
    */
-  onEveryAgentTurnEnded?(lastEnds: ReadonlyMap<string, TurnEnd>): void
+  onEveryAgentTurnEnded?(lastReplies: ReadonlyMap<string, string>): void
 }
 
 /**
@@ -43,13 +46,12 @@ export interface TurnListener {
  * it. After that it passes on what the user does.
  *
  * It follows every turn it starts: it knows when each agent ends its turn,
- * and when no agent is in a turn any more.
+ * and when no agent is in a turn any more. What an agent wrote it keeps no
+ * copy of: it reads it from the LiveSession.
  */
 export class Orchestrator {
   /** The agents that are in a turn now, by name. */
   private readonly agentsInTurn = new Set<string>()
-  /** How the last turn of each agent ended, by the name of the agent. */
-  private readonly lastTurnEnds = new Map<string, TurnEnd>()
   private sessionClosed = false
 
   constructor(
@@ -108,14 +110,20 @@ export class Orchestrator {
     void turn.then((end) => this.recordAgentTurnEnd(agent, end))
   }
 
+  /** All each agent wrote in its last turn, by the name of the agent, read from the LiveSession. */
+  readLastReplyOfEveryAgent(): Map<string, string> {
+    return new Map(
+      this.live.listAgentNames().map((name) => [name, this.live.readLastTurnReply(name)])
+    )
+  }
+
   /** Notes that an agent ended its turn, and tells the listener; a closed session tells no one. */
   private recordAgentTurnEnd(agent: string, end: TurnEnd): void {
     if (this.sessionClosed) return
     this.agentsInTurn.delete(agent)
-    this.lastTurnEnds.set(agent, end)
-    this.listener.onAgentTurnEnded?.(agent, end)
+    this.listener.onAgentTurnEnded?.(agent, end, this.live.readLastTurnReply(agent))
     if (this.agentsInTurn.size === 0) {
-      this.listener.onEveryAgentTurnEnded?.(new Map(this.lastTurnEnds))
+      this.listener.onEveryAgentTurnEnded?.(this.readLastReplyOfEveryAgent())
     }
   }
 }
