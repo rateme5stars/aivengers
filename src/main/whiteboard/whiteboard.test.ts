@@ -89,3 +89,60 @@ describe('Whiteboard', () => {
     expect(tool.call({})).toEqual({ text: board.readAsText() })
   })
 })
+
+describe('Whiteboard: an answer the user changes', () => {
+  /** A whiteboard with one round: one answer of the user, one of the secretary. */
+  function answered(onChange: () => void = () => {}): Whiteboard {
+    const board = new Whiteboard('A shop that sells tea.', [], onChange)
+    board.writeAnsweredQuestions([
+      { question: 'Who buys the tea?', askedBy: ['Planner'], answer: 'Tea lovers.' },
+      {
+        question: 'Is it sold abroad?',
+        askedBy: ['Critic'],
+        answer: 'No.',
+        decidedBySecretary: true
+      }
+    ])
+    return board
+  }
+
+  it('keeps what the answer was, marks the change, and says that it changed', () => {
+    let changes = 0
+    const board = answered(() => (changes += 1))
+    changes = 0
+
+    const changed = board.changeAnswer(0, 1, ' Yes, to Japan. ')
+
+    expect(changed).toEqual({
+      question: 'Is it sold abroad?',
+      askedBy: ['Critic'],
+      answer: 'Yes, to Japan.',
+      before: 'No.',
+      changedByUser: true
+    })
+    expect(changes).toBe(1)
+    expect(board.readAnsweredRounds()[0][1]).toEqual(changed)
+    const text = board.readAsText()
+    expect(text).toContain('Answer (changed by the user): Yes, to Japan.\nBefore: No.')
+    // It is the user's own answer now.
+    expect(text).not.toContain('decided by the secretary')
+    expect(text).toContain('Answer: Tea lovers.')
+  })
+
+  it('keeps only the answer just before, when one is changed twice', () => {
+    const board = answered()
+    board.changeAnswer(0, 0, 'Shops.')
+
+    expect(board.changeAnswer(0, 0, 'Shops and cafés.').before).toBe('Shops.')
+  })
+
+  it('changes nothing for a question that is not there, an empty answer, or the same one', () => {
+    const board = answered()
+
+    expect(() => board.changeAnswer(1, 0, 'X.')).toThrow('This question is not on the whiteboard.')
+    expect(() => board.changeAnswer(0, 5, 'X.')).toThrow('This question is not on the whiteboard.')
+    expect(() => board.changeAnswer(0, 0, '  ')).toThrow('The answer is empty')
+    expect(() => board.changeAnswer(0, 0, ' Tea lovers. ')).toThrow('the same as before')
+    expect(board.readAnsweredRounds()[0][0].changedByUser).toBeUndefined()
+  })
+})

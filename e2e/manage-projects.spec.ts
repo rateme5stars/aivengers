@@ -1,7 +1,7 @@
 import { readdir, stat } from 'fs/promises'
 import { expect, test } from '@playwright/test'
 import { projectFolder } from '../src/main/session/store'
-import { installFakeAgy, launch, makeHome } from './app'
+import { chooseSecretary, FAKE_AGY_FIELDS, installFakeAgy, launch, makeHome } from './app'
 
 test('a project can be renamed, and removed from the list without touching its folder', async () => {
   const home = await makeHome()
@@ -69,6 +69,7 @@ test('a project removed from the list takes its sessions and their conversations
         await page.getByRole('option', { name: option, exact: true }).click()
       }
     }
+    await chooseSecretary(page, 'Antigravity', FAKE_AGY_FIELDS)
     await page.getByRole('button', { name: 'Start session' }).click()
     const opened = async (): Promise<string[]> =>
       (await agy.asked()).flatMap((line) => /^new (\S+)$/.exec(line)?.[1] ?? [])

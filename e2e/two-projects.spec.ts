@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { installFakeAgy, launch, makeHome } from './app'
+import { chooseSecretary, FAKE_AGY_FIELDS, installFakeAgy, launch, makeHome } from './app'
 
 // Two projects at once, each in a tab of its own with a session that runs:
 // the session behind goes on, and a project opens in one tab only.
@@ -23,6 +23,7 @@ async function start(page: Page, goal: string): Promise<void> {
       await page.getByRole('option', { name: option, exact: true }).click()
     }
   }
+  await chooseSecretary(page, 'Antigravity', FAKE_AGY_FIELDS)
   await page.getByRole('button', { name: 'Start session' }).click()
 }
 

@@ -26,6 +26,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { emptyFields, nameProblem, type FormAgent, type FormSecretary } from '@/lib/agent-choice'
@@ -111,6 +112,9 @@ export function ProjectScreen({
   const [agents, setAgents] = useState<FormAgent[]>([])
   /** The secretary of the session to start; null when the user chose none. */
   const [secretary, setSecretary] = useState<FormSecretary | null>(null)
+  /** The limits on the questions, as typed: empty is no limit. */
+  const [maxQuestions, setMaxQuestions] = useState('')
+  const [maxRounds, setMaxRounds] = useState('')
   /** While the main process checks a start. */
   const [busy, setBusy] = useState(false)
   /** Why the last start, opening or deletion failed, and which it was; null when none did. */
@@ -188,20 +192,19 @@ export function ProjectScreen({
         ? `Add ${MIN_AGENTS} agents or more.`
         : agents.some((agent) => nameProblem(agents, agent) !== undefined)
           ? 'Give each agent a name of its own.'
-          : secretary !== null &&
-              agents.some(
-                (agent) => agent.name.trim().toLowerCase() === SECRETARY_NAME.toLowerCase()
-              )
+          : agents.some((agent) => agent.name.trim().toLowerCase() === SECRETARY_NAME.toLowerCase())
             ? `No agent can be called ${SECRETARY_NAME}: it is the name of the secretary.`
-            : agents.some((agent) => emptyFields(agent.catalog, agent.choice).length > 0) ||
-                (secretary !== null && emptyFields(secretary.catalog, secretary.choice).length > 0)
-              ? 'Choose every field left empty.'
-              : undefined
+            : secretary === null
+              ? 'Choose the CLI of the secretary.'
+              : agents.some((agent) => emptyFields(agent.catalog, agent.choice).length > 0) ||
+                  emptyFields(secretary.catalog, secretary.choice).length > 0
+                ? 'Choose every field left empty.'
+                : undefined
   const ready = missing === undefined
 
   function startSession(event: React.FormEvent): void {
     event.preventDefault()
-    if (!ready || busy) return
+    if (!ready || busy || secretary === null) return
     setBusy(true)
     window.api
       .startSession({
@@ -217,9 +220,15 @@ export function ProjectScreen({
           ...(context.trim() === '' ? {} : { context }),
           ...(files.length === 0 ? {} : { files })
         })),
-        ...(secretary === null
+        secretary: { brand: secretary.brand, ...secretary.choice },
+        ...(maxQuestions === '' && maxRounds === ''
           ? {}
-          : { secretary: { brand: secretary.brand, ...secretary.choice } })
+          : {
+              limits: {
+                ...(maxQuestions === '' ? {} : { maxQuestions: Number(maxQuestions) }),
+                ...(maxRounds === '' ? {} : { maxRounds: Number(maxRounds) })
+              }
+            })
       })
       .then((result) =>
         'problems' in result
@@ -228,7 +237,7 @@ export function ProjectScreen({
               result.session,
               Object.fromEntries([
                 ...agents.map((agent) => [agent.brand, agent.catalog]),
-                ...(secretary === null ? [] : [[secretary.brand, secretary.catalog]])
+                [secretary.brand, secretary.catalog]
               ])
             )
       )
@@ -356,6 +365,44 @@ export function ProjectScreen({
                   placeholder="Describe what you want. Name a technology or a rule only if you want to fix it."
                 />
               </FileDrop>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Questions</CardTitle>
+            <CardDescription>
+              The agents ask you what only you can say, round after round. Leave a field empty to
+              let them ask freely.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-2">
+              <Label htmlFor={`${id}-max-questions`}>Questions per agent in a round, at most</Label>
+              <Input
+                id={`${id}-max-questions`}
+                type="number"
+                inputMode="numeric"
+                min={1}
+                step={1}
+                placeholder="No limit"
+                value={maxQuestions}
+                onChange={(event) => setMaxQuestions(event.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor={`${id}-max-rounds`}>Rounds of questions</Label>
+              <Input
+                id={`${id}-max-rounds`}
+                type="number"
+                inputMode="numeric"
+                min={1}
+                step={1}
+                placeholder="No limit"
+                value={maxRounds}
+                onChange={(event) => setMaxRounds(event.target.value)}
+              />
             </div>
           </CardContent>
         </Card>

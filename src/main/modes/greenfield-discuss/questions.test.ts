@@ -1,68 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
   checkMergedQuestions,
-  readAgentQuestions,
-  readEveryAgentQuestions,
+  numberQuestions,
   sortByAgentCount,
   unmergedQuestions,
   type AskedQuestion
 } from './questions'
 
-describe('readAgentQuestions', () => {
-  it('reads the numbered questions under the header, each with an id', () => {
-    const reply = 'Questions for the user:\n1. Who buys the tea?\n2. Is it sold abroad?'
-
-    expect(readAgentQuestions('Planner', reply)).toEqual([
+describe('numberQuestions', () => {
+  it('gives each question an agent handed in its id, in order', () => {
+    expect(numberQuestions('Planner', ['Who buys the tea?', 'Is it sold abroad?'])).toEqual([
       { id: 'Planner#1', agent: 'Planner', text: 'Who buys the tea?' },
       { id: 'Planner#2', agent: 'Planner', text: 'Is it sold abroad?' }
-    ])
-  })
-
-  it('stops at the constraints, and numbers the questions itself', () => {
-    const reply = [
-      'Questions for the user:',
-      '',
-      '3) Who buys the tea?',
-      '7) Is it sold abroad?',
-      '',
-      'Constraints from the user:',
-      '1. Frontend in ReactJS'
-    ].join('\n')
-
-    expect(readAgentQuestions('Critic', reply).map((question) => question.id)).toEqual([
-      'Critic#1',
-      'Critic#2'
-    ])
-  })
-
-  it('reads a header an agent dressed up, whatever came before it', () => {
-    const reply = 'Here is what I need.\n\n**Questions for the user:**\n1. Who buys the tea?'
-
-    expect(readAgentQuestions('Planner', reply)).toHaveLength(1)
-    expect(readAgentQuestions('Planner', '## questions for the user\n1. Who?')).toHaveLength(1)
-  })
-
-  it('reads no question from an agent that asked none', () => {
-    expect(readAgentQuestions('Planner', 'No questions.')).toEqual([])
-    expect(readAgentQuestions('Planner', '')).toEqual([])
-    // A list without the header is not a list of questions.
-    expect(readAgentQuestions('Planner', '1. Who buys the tea?')).toEqual([])
-    expect(
-      readAgentQuestions('Planner', 'No questions.\nConstraints from the user:\n1. NextJS')
-    ).toEqual([])
-  })
-
-  it('reads the questions of every agent, in the order of the agents', () => {
-    const replies = new Map([
-      ['Planner', 'Questions for the user:\n1. Who buys the tea?'],
-      ['Critic', 'No questions.'],
-      ['Builder', 'Questions for the user:\n1. Is it sold abroad?\n2. Who are the buyers?']
-    ])
-
-    expect(readEveryAgentQuestions(replies).map((question) => question.id)).toEqual([
-      'Planner#1',
-      'Builder#1',
-      'Builder#2'
     ])
   })
 })

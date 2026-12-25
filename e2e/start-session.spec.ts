@@ -1,7 +1,7 @@
 import { chmod, mkdir, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { expect, test } from '@playwright/test'
-import { launch, makeHome } from './app'
+import { chooseSecretary, launch, makeHome } from './app'
 
 test('a session starts with the agents the user adds, and says why it cannot', async () => {
   const home = await makeHome()
@@ -38,6 +38,10 @@ test('a session starts with the agents the user adds, and says why it cannot', a
     const team = page.getByRole('list', { name: 'Agents of the session' })
     await expect(team.getByRole('textbox', { name: 'Name' })).toHaveCount(3)
     await team.getByRole('textbox', { name: 'Name' }).nth(2).fill('Critic')
+    // Every session has a secretary: Start waits for its CLI too.
+    await expect(page.getByText('Choose the CLI of the secretary.')).toBeVisible()
+    await expect(start).toBeDisabled()
+    await chooseSecretary(page, 'Grok')
     await expect(start).toBeEnabled()
 
     // 2. A CLI gone since the form looked: the dialog names it, and the form stays.

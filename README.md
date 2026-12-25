@@ -33,6 +33,18 @@ $ npm run build:mac
 $ npm run build:linux
 ```
 
+## Where the questions of the agents work
+
+In a session the agents ask you what only you can say, and the app runs that round by round. The agents hand their questions in, and read your answers, with tools the app serves to them. The app serves these tools only to an agent that runs inside its sandbox:
+
+| System  | Sandbox                                   | Questions of the agents                                    |
+| ------- | ----------------------------------------- | ---------------------------------------------------------- |
+| macOS   | Built in.                                 | Work.                                                      |
+| Linux   | Needs `bwrap` (the `bubblewrap` package). | Work with `bwrap` installed; without it, they do not.      |
+| Windows | None.                                     | Do not work: the agents have no tool to hand them in with. |
+
+Where there is no sandbox, a session still starts and you can still write to each agent, but nothing fences the agents in, and the rounds of questions do not run.
+
 ## Grok Build: plan usage and effort
 
 What the app can show of Grok depends on the channel Grok runs on, not on how it was installed:

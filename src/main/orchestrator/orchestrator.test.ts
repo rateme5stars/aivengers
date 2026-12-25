@@ -39,7 +39,13 @@ function running(): {
   /** An agent writes a piece of its answer, during its turn. */
   write: (agent: string, text: string) => void
   /** What the mode answers the next time it is asked; taken once. */
-  next: { afterAgentTurn: AgentMessage[]; afterEveryAgentTurn: AgentMessage[] }
+  next: {
+    afterAgentTurn: AgentMessage[]
+    afterEveryAgentTurn: AgentMessage[]
+    afterMergeRequest: AgentMessage[]
+  }
+  /** How often the orchestrator passed on that the mode changed, and how the mode says so. */
+  changed: { count: number; tell: () => void }
   /** What the mode was asked, in order: "Planner done: <reply>", "all: Planner=<reply> | Critic=<reply>". */
   told: string[]
 } {
@@ -49,7 +55,12 @@ function running(): {
     { resolve: (answer: string) => void; reject: (error: Error) => void }
   >()
   const told: string[] = []
-  const next = { afterAgentTurn: [] as AgentMessage[], afterEveryAgentTurn: [] as AgentMessage[] }
+  const next = {
+    afterAgentTurn: [] as AgentMessage[],
+    afterEveryAgentTurn: [] as AgentMessage[],
+    afterMergeRequest: [] as AgentMessage[]
+  }
+  const changed = { count: 0, tell: (): void => {} }
   const road = { stopTurn: vi.fn(async () => {}), closeCli: vi.fn() }
   const listeners = new Map<string, Listener>()
   const open: Opener = async (agent, _cwd, listen) => {
@@ -80,13 +91,23 @@ function running(): {
       told.push(`all: ${[...lastReplies].map(([agent, reply]) => `${agent}=${reply}`).join(' | ')}`)
       return next.afterEveryAgentTurn.splice(0)
     },
-    questionsForUser: () => undefined,
+    listenToChanges: (listener) => (changed.tell = listener),
+    qnaState: () => ({ round: 1, signals: {}, readBy: [], merging: false }),
+    messagesAfterMergeRequest: () => next.afterMergeRequest.splice(0),
+    messagesAfterAnswerChange: (round, question, answer) =>
+      SESSION.agents.map((agent) => ({
+        agent: agent.name,
+        text: `changed ${round}/${question}: ${answer}`
+      })),
+    messagesAfterDecideRequest: (questions) => [
+      { agent: 'Secretary', text: `decide: ${questions.join(', ')}` }
+    ],
     keepDraftAnswers: () => {},
     // To every agent: what the user answered, on one line.
     messagesAfterUserAnswers: (answers) =>
       SESSION.agents.map((agent) => ({ agent: agent.name, text: `answers: ${answers.join(', ')}` }))
   }
-  const lead = new Orchestrator(live, mode)
+  const lead = new Orchestrator(live, mode, () => (changed.count += 1))
   const finishTurn = async (agent: string, error?: string): Promise<void> => {
     const turn = turns.get(agent)!
     if (error === undefined) turn.resolve('')
@@ -95,7 +116,7 @@ function running(): {
   }
   const write = (agent: string, text: string): void =>
     listeners.get(agent)!.activity({ kind: 'text', text })
-  return { lead, live, sent, road, write, finishTurn, told, next }
+  return { lead, live, sent, road, write, finishTurn, told, next, changed }
 }
 
 const GOAL: SessionBrief = {
@@ -329,6 +350,146 @@ describe('Orchestrator', () => {
       'Wait until every agent has ended its turn, then send the answers.'
     )
     expect(sent).toEqual([['Critic', 'Hello']])
+  })
+
+  it('sends what the mode answers when the user has the questions gathered, also while agents work', async () => {
+    const { lead, sent, next } = running()
+    lead.sendStartMessages(GOAL)
+    await settle()
+    next.afterMergeRequest.push({ agent: 'Secretary', text: 'Merge these.' })
+
+    lead.sendMergeRequest()
+    await settle()
+
+    expect(sent.at(-1)).toEqual(['Secretary', 'Merge these.'])
+  })
+
+  it('tells the mode of a message of its own that could not go, as a turn that failed', async () => {
+    const { lead, sent, next, told, finishTurn } = running()
+    lead.sendStartMessages(GOAL)
+    await settle()
+    // Planner still works: a message of the mode to it cannot go; the one to Critic does.
+    await finishTurn('Critic')
+    told.length = 0
+    next.afterMergeRequest.push(
+      { agent: 'Planner', text: 'To Planner.' },
+      { agent: 'Critic', text: 'To Critic.' }
+    )
+
+    lead.sendMergeRequest()
+    await settle()
+
+    expect(told).toEqual(['Planner failed: '])
+    expect(sent).not.toContainEqual(['Planner', 'To Planner.'])
+    expect(sent.at(-1)).toEqual(['Critic', 'To Critic.'])
+  })
+
+  it('sends what the mode answers when the user leaves questions to the secretary', async () => {
+    const { lead, sent } = running()
+
+    lead.sendDecideRequest([0, 2], ['', '', ''])
+    await settle()
+
+    expect(sent.at(-1)).toEqual(['Secretary', 'decide: 0, 2'])
+  })
+
+  /** A session where Planner is in a turn whose message expects an answer. */
+  async function expecting(): Promise<ReturnType<typeof running> & { answered: { now: boolean } }> {
+    const session = running()
+    const answered = { now: false }
+    session.next.afterMergeRequest.push({
+      agent: 'Planner',
+      text: 'Hand it in.',
+      expects: { hasAgentAnswered: () => answered.now, reminder: 'You handed in nothing.' }
+    })
+    session.lead.sendMergeRequest()
+    await settle()
+    return { ...session, answered }
+  }
+
+  it('reminds an agent once when its turn ends well without what its message expected', async () => {
+    const { lead, sent, told, finishTurn } = await expecting()
+
+    await finishTurn('Planner')
+
+    // The agent gets a turn more, and the mode is not told of the one that ended.
+    expect(sent.at(-1)).toEqual(['Planner', 'You handed in nothing.'])
+    expect(told).toEqual([])
+    expect(lead.isAnyAgentInTurn()).toBe(true)
+
+    // Still nothing after the reminder: the mode is told, and nobody is reminded again.
+    await finishTurn('Planner')
+    expect(sent.filter(([, text]) => text === 'You handed in nothing.')).toHaveLength(1)
+    expect(told[0]).toBe('Planner done: ')
+    expect(lead.isAnyAgentInTurn()).toBe(false)
+  })
+
+  it('reminds nobody that did what its message expected, also after the reminder', async () => {
+    const first = await expecting()
+    first.answered.now = true
+    await first.finishTurn('Planner')
+    expect(first.sent.at(-1)).toEqual(['Planner', 'Hand it in.'])
+    expect(first.told[0]).toBe('Planner done: ')
+
+    const second = await expecting()
+    await second.finishTurn('Planner')
+    second.answered.now = true
+    await second.finishTurn('Planner')
+    expect(second.told[0]).toBe('Planner done: ')
+  })
+
+  it('does not remind an agent whose turn failed or was stopped', async () => {
+    const { sent, told, finishTurn } = await expecting()
+
+    await finishTurn('Planner', 'Not signed in.')
+
+    expect(sent.at(-1)).toEqual(['Planner', 'Hand it in.'])
+    expect(told[0]).toBe('Planner failed: ')
+  })
+
+  it('does not remind an agent after a message of the user, which expects nothing', async () => {
+    const { lead, sent, told, finishTurn, answered } = await expecting()
+    answered.now = true
+    await finishTurn('Planner')
+    answered.now = false
+    told.length = 0
+
+    lead.sendUserMessage('Planner', 'Hello')
+    await settle()
+    await finishTurn('Planner')
+
+    expect(sent.at(-1)).toEqual(['Planner', 'Hello'])
+    expect(told[0]).toBe('Planner done: ')
+  })
+
+  it('tells every agent of an answer the user changed, but not while an agent is in a turn', async () => {
+    const { lead, sent, finishTurn } = running()
+    lead.sendStartMessages(GOAL)
+    await settle()
+
+    expect(() => lead.sendAnswerChange(0, 1, 'Yes.')).toThrow(
+      'Wait until every agent has ended its turn, then change the answer.'
+    )
+
+    await finishTurn('Planner')
+    await finishTurn('Critic')
+    lead.sendAnswerChange(0, 1, 'Yes.')
+    await settle()
+    expect(sent.slice(-2)).toEqual([
+      ['Planner', 'changed 0/1: Yes.'],
+      ['Critic', 'changed 0/1: Yes.']
+    ])
+  })
+
+  it('passes on that the mode changed, until the session is closed', () => {
+    const { lead, changed } = running()
+
+    changed.tell()
+    expect(changed.count).toBe(1)
+
+    lead.closeSession()
+    changed.tell()
+    expect(changed.count).toBe(1)
   })
 
   it('stops the turn of an agent', async () => {

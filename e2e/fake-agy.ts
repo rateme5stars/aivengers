@@ -12,13 +12,18 @@ import { basename, dirname, join } from 'node:path'
 //   message lists as given to every agent or to it alone, and the file of the
 //   session two folders above them, and notes which it could read;
 // - "read <path>" reads that file, and notes whether it could;
-// - the first message, when the goal says "with questions", gets two questions for the user
-//   in the form the app reads;
+// - the first message, when the goal says "with questions", hands two questions for the user
+//   in with the app's tool, and notes what the tool answered;
 // - one that starts "You are the secretary" merges the questions it lists that have the same
 //   words, suggests "Yes." and "No." for one that starts with "Is", and hands them in with the app's tool: first without the last one, which the app
 //   refuses, then all of them; it notes what the tool answered each time;
-// - one that starts "The user has answered" reads the whiteboard with the app's tool, notes
-//   each line of it that is an answer, and has no question left;
+// - one that says the user "asked you to decide" decides each question it lists with
+//   "Decided <number>." and the reason "It is simple.", and hands the decisions in with the app's tool;
+// - one that starts "The user has answered" says with the app's tool that it has no question
+//   left: first before it read the whiteboard, which the app refuses, then after; it notes
+//   what the tool answered each time, and each line of the whiteboard that is an answer;
+// - one that starts "The user changed an answer" reads the whiteboard again with the app's
+//   tool, and notes the changed answer and what it was before;
 // - the first after the conversation is resumed gets "I go on with our conversation.";
 // - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed:
 //   inside the app's fence the project is read-only, and it says the file was not made;
@@ -235,6 +240,19 @@ function acp(): void {
       } else {
         say('Refused: ', 'I made nothing.')
       }
+    } else if (/asked you to decide/.test(message)) {
+      const block = message.split('<questions>\n')[1]?.split('\n</questions>')[0] ?? ''
+      const decisions = block.split('\n').map((line) => {
+        const question = Number(line.split(':')[0])
+        return { question, decision: `Decided ${question}.`, reason: 'It is simple.' }
+      })
+      if (appTools === undefined) {
+        note('decide no tools')
+      } else {
+        const answer = await callAppTool(appTools, 'submit_decisions', { decisions })
+        note(`decide ${answer.failed ? 'refused' : 'taken'} ${answer.text.split('\n')[0]}`)
+      }
+      say('Done.')
     } else if (/You are the secretary/.test(message)) {
       const merged = mergeListed(message)
       if (appTools === undefined) {
@@ -246,18 +264,42 @@ function acp(): void {
         }
       }
       say('Done.')
+    } else if (/^The user changed an answer/.test(message)) {
+      if (appTools === undefined) {
+        note('reread no tools')
+      } else {
+        const board = await callAppTool(appTools, 'read_whiteboard', {})
+        for (const line of board.text.split('\n')) {
+          if (line.startsWith('Answer (changed') || line.startsWith('Before: ')) {
+            note(`reread ${line}`)
+          }
+        }
+      }
+      say('I read ', 'the change.')
     } else if (/^The user has answered/.test(message)) {
       if (appTools === undefined) {
         note('whiteboard no tools')
       } else {
+        const early = await callAppTool(appTools, 'no_questions', {})
+        note(`none ${early.failed ? 'refused' : 'taken'}`)
         const board = await callAppTool(appTools, 'read_whiteboard', {})
         for (const line of board.text.split('\n')) {
-          if (line.startsWith('Answer: ')) note(`whiteboard ${line}`)
+          if (line.startsWith('Answer')) note(`whiteboard ${line}`)
         }
+        const late = await callAppTool(appTools, 'no_questions', {})
+        note(`none ${late.failed ? 'refused' : 'taken'}`)
       }
-      say('No ', 'questions.')
+      say('Nothing ', 'left to ask.')
     } else if (turns === 1 && !resumed && /with questions/.test(message)) {
-      say('Questions for the user:\n', '1. Who buys the tea?\n', '2. Is it sold abroad?')
+      if (appTools === undefined) {
+        note('ask no tools')
+      } else {
+        const answer = await callAppTool(appTools, 'ask_questions', {
+          questions: ['Who buys the tea?', 'Is it sold abroad?']
+        })
+        note(`ask ${answer.failed ? 'refused' : 'taken'}`)
+      }
+      say('I handed in ', '2 questions.')
     } else if (/^read \//.test(message)) {
       tryRead(message.slice('read '.length).trim())
       say('I tried ', 'to read it.')

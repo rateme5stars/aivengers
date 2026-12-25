@@ -5,7 +5,8 @@ import type {
   Activity,
   AgentCatalog,
   AgentView,
-  QuestionsForUser,
+  QnaState,
+  QuestionsList,
   Session,
   SessionSnapshot,
   WhiteboardView
@@ -44,8 +45,18 @@ const CATALOG: AgentCatalog = {
 
 /** Gives the screen a snapshot, as the main process would. */
 let push: (snapshot: SessionSnapshot) => void
-/** Tells the screen which questions wait, as the main process would. */
-let pushQuestions: (session: string, questions: QuestionsForUser | null) => void
+/** Tells the screen where the questions of the agents are, as the main process would. */
+let pushQna: (session: string, state: QnaState) => void
+/** Where the questions are in a round: nothing handed in, unless the test says more. */
+const qna = (more: Partial<QnaState> = {}): QnaState => ({
+  round: 1,
+  signals: {},
+  readBy: [],
+  merging: false,
+  ...more
+})
+/** A round where a list waits for the user. */
+const waiting = (list: QuestionsList, round = 1): QnaState => qna({ round, list })
 /** The number of the next snapshot. */
 let version = 1
 const api = {
@@ -54,13 +65,16 @@ const api = {
     return () => {}
   }),
   sessionSnapshot: vi.fn(async (): Promise<SessionSnapshot | null> => null),
-  onQuestions: vi.fn((listener: (session: string, questions: QuestionsForUser | null) => void) => {
-    pushQuestions = listener
+  onQna: vi.fn((listener: (session: string, state: QnaState) => void) => {
+    pushQna = listener
     return () => {}
   }),
   sessionWhiteboard: vi.fn(async (): Promise<WhiteboardView | null> => null),
-  sessionQuestions: vi.fn(async (): Promise<QuestionsForUser | null> => null),
+  sessionQna: vi.fn(async (): Promise<QnaState | null> => null),
+  mergeQuestions: vi.fn(async () => {}),
+  decideQuestions: vi.fn(async () => {}),
   keepDraftAnswers: vi.fn(async () => {}),
+  changeAnswer: vi.fn(async () => {}),
   answerQuestions: vi.fn(async () => {}),
   sendUserMessage: vi.fn(async () => {}),
   stopAgent: vi.fn(async () => {}),
@@ -270,18 +284,20 @@ describe('SessionScreen', () => {
     expect(screen.queryByRole('button', { name: 'Questions' })).not.toBeInTheDocument()
 
     // Questions of another session are not this one's.
-    act(() => pushQuestions('another', { round: 1, questions: [{ text: 'X?', askedBy: [] }] }))
+    act(() => pushQna('another', waiting({ questions: [{ text: 'X?', askedBy: [] }] })))
     expect(screen.queryByRole('button', { name: 'Questions' })).not.toBeInTheDocument()
 
     act(() =>
-      pushQuestions(session.id, {
-        round: 1,
-        questions: [
-          { text: 'Who buys the tea?', askedBy: ['Planner', 'Critic'] },
-          { text: 'Is it sold abroad?', askedBy: ['Planner'], suggestedAnswers: ['Yes.', 'No.'] }
-        ],
-        problem: 'The secretary could not merge the questions: Not signed in.'
-      })
+      pushQna(
+        session.id,
+        waiting({
+          questions: [
+            { text: 'Who buys the tea?', askedBy: ['Planner', 'Critic'] },
+            { text: 'Is it sold abroad?', askedBy: ['Planner'], suggestedAnswers: ['Yes.', 'No.'] }
+          ],
+          problem: 'The secretary could not merge the questions: Not signed in.'
+        })
+      )
     )
 
     // They show at once, with their number in the side bar.
@@ -307,6 +323,9 @@ describe('SessionScreen', () => {
     await user.click(screen.getByRole('button', { name: 'Questions' }))
     expect(screen.getByRole('textbox', { name: /Who buys the tea\?/ })).toHaveValue('Tea lovers.')
     expect(screen.getByText(/1\/2 answered\./)).toBeInTheDocument()
+    // No question is sent without an answer.
+    expect(screen.getByRole('button', { name: 'Send answers' })).toBeDisabled()
+    expect(screen.getByText(/Answer every question to send\./)).toBeInTheDocument()
 
     // A button takes the user to the question still without an answer.
     const next = screen.getByRole('button', { name: 'Next unanswered' })
@@ -336,10 +355,153 @@ describe('SessionScreen', () => {
     await user.click(screen.getByRole('button', { name: 'Send answers' }))
     expect(api.answerQuestions).toHaveBeenCalledWith(session.id, ['Tea lovers.', 'Yes. To Japan.'])
 
-    // Answered: the view goes, back to the discussion.
-    act(() => pushQuestions(session.id, null))
-    expect(screen.queryByRole('button', { name: 'Questions' })).not.toBeInTheDocument()
-    expect(screen.getByRole('log', { name: 'Discussion' })).toBeInTheDocument()
+    // Answered: the list goes, and the view shows the next round.
+    act(() => pushQna(session.id, qna({ round: 2 })))
+    expect(screen.queryByRole('form', { name: 'Questions for you' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Round 2 of questions' })).toBeInTheDocument()
+  })
+
+  it('shows what each agent handed in, and gathers the questions only when the user says so', async () => {
+    const user = userEvent.setup()
+    api.sessionQna.mockResolvedValueOnce(qna())
+    show(vi.fn(), {
+      ...session,
+      agents: [session.agents[0], { ...session.agents[0], name: 'Critic' }],
+      secretary: { ...session.agents[0], name: 'Secretary' }
+    })
+    await user.click(await screen.findByRole('button', { name: 'Questions' }))
+
+    // Nobody handed anything in: there is nothing to merge.
+    const round = screen.getByRole('region', { name: 'Round 1 of questions' })
+    const merge = within(round).getByRole('button', { name: 'Merge questions' })
+    expect(merge).toBeDisabled()
+
+    // One agent asked; the turn of the other failed.
+    planner('waiting', [
+      { kind: 'sent', text: 'Ask.' },
+      { kind: 'error', text: 'Not signed in.' },
+      { kind: 'turn_end' }
+    ])
+    act(() =>
+      pushQna(session.id, qna({ signals: { Critic: { kind: 'asked', questions: ['A?', 'B?'] } } }))
+    )
+    const rows = within(round).getByRole('list', { name: 'What each agent handed in' })
+    const [first, second] = within(rows).getAllByRole('listitem')
+    expect(first).toHaveTextContent('Planner')
+    expect(first).toHaveTextContent('Handed in nothing: Not signed in.')
+    expect(second).toHaveTextContent('2 questions')
+    expect(round).toHaveTextContent('Planner handed in nothing: write to it to ask again')
+
+    // The user goes on with what is there.
+    await user.click(merge)
+    expect(api.mergeQuestions).toHaveBeenCalledWith(session.id)
+
+    // While the secretary merges, no second merge starts.
+    act(() =>
+      pushQna(
+        session.id,
+        qna({
+          signals: { Critic: { kind: 'asked', questions: ['A?', 'B?'] } },
+          merging: true
+        })
+      )
+    )
+    expect(within(round).getByRole('button', { name: 'Merging…' })).toBeDisabled()
+  })
+
+  it('shows that the questions are closed, and who read the last answers', async () => {
+    const user = userEvent.setup()
+    api.sessionQna.mockResolvedValueOnce(qna({ round: 2, closed: 'rounds', readBy: ['Planner'] }))
+    show()
+
+    await user.click(await screen.findByRole('button', { name: 'Questions' }))
+
+    const closed = screen.getByRole('region', { name: 'Questions closed' })
+    expect(closed).toHaveTextContent('The questions are closed')
+    expect(within(closed).getByRole('listitem')).toHaveTextContent('Read the answers')
+    expect(screen.queryByRole('button', { name: /questions$/ })).not.toBeInTheDocument()
+  })
+
+  it('shows that the questions are closed when no agent has one left', async () => {
+    const user = userEvent.setup()
+    api.sessionQna.mockResolvedValueOnce(
+      qna({ round: 3, closed: 'no-questions', signals: { Planner: { kind: 'none' } } })
+    )
+    show()
+
+    await user.click(await screen.findByRole('button', { name: 'Questions' }))
+
+    expect(screen.getByRole('region', { name: 'Questions closed' })).toHaveTextContent(
+      'No agent has a question left after round 2.'
+    )
+  })
+
+  it('leaves questions to the secretary, and shows what it decided as answers the user can change', async () => {
+    const user = userEvent.setup()
+    const list: QuestionsList = {
+      questions: [
+        { text: 'Who buys the tea?', askedBy: ['Planner'] },
+        { text: 'Is it sold abroad?', askedBy: ['Planner'] }
+      ]
+    }
+    api.sessionQna.mockResolvedValueOnce(waiting(list))
+    show(vi.fn(), { ...session, secretary: { ...session.agents[0], name: 'Secretary' } })
+    const who = await screen.findByRole('textbox', { name: /Who buys the tea\?/ })
+    await user.type(who, 'Tea lovers.')
+
+    // One click leaves every question without an answer to the secretary.
+    await user.click(
+      screen.getByRole('button', { name: 'Let the secretary decide the 1 unanswered' })
+    )
+    expect(api.decideQuestions).toHaveBeenCalledWith(session.id, [1], ['Tea lovers.', ''])
+
+    // One question alone can be left to it too, also one that has an answer.
+    const [first] = screen.getAllByRole('button', { name: 'Let the secretary decide' })
+    await user.click(first)
+    expect(api.decideQuestions).toHaveBeenLastCalledWith(session.id, [0], ['Tea lovers.', ''])
+
+    // While it decides, the answers wait.
+    act(() => pushQna(session.id, waiting({ ...list, deciding: [1] })))
+    expect(screen.getAllByText('The secretary is deciding…').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Send answers' })).toBeDisabled()
+
+    // Its decision shows as the answer, marked; what the user wrote stays.
+    act(() =>
+      pushQna(
+        session.id,
+        waiting({ ...list, decisions: { 1: { answer: 'No.', reason: 'It is simple.' } } })
+      )
+    )
+    const abroad = screen.getByRole('textbox', { name: /Is it sold abroad\?/ })
+    expect(abroad).toHaveValue('No.')
+    expect(screen.getByText('Why: It is simple.')).toBeInTheDocument()
+    expect(who).toHaveValue('Tea lovers.')
+    expect(screen.getByText('Decided by the secretary')).toBeInTheDocument()
+
+    // An answer the user changes is the user's own.
+    await user.type(abroad, ' Later maybe.')
+    expect(screen.queryByText('Decided by the secretary')).not.toBeInTheDocument()
+
+    // Why the secretary decided nothing shows too.
+    act(() =>
+      pushQna(
+        session.id,
+        waiting({ ...list, decideProblem: 'The secretary could not decide: Not signed in.' })
+      )
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Not signed in.')
+  })
+
+  it('offers no secretary to decide in a session without one', async () => {
+    api.sessionQna.mockResolvedValueOnce(
+      waiting({ questions: [{ text: 'Who buys the tea?', askedBy: ['Planner'] }] })
+    )
+    show()
+
+    await screen.findByRole('textbox', { name: /Who buys the tea\?/ })
+    expect(
+      screen.queryByRole('button', { name: 'Let the secretary decide' })
+    ).not.toBeInTheDocument()
   })
 
   it('shows the whiteboard: the goal, and what the user answered, round by round', async () => {
@@ -371,16 +533,72 @@ describe('SessionScreen', () => {
     expect(api.sessionWhiteboard).toHaveBeenCalledWith(session.id)
   })
 
+  it('changes an answer on the whiteboard, and shows what it was', async () => {
+    const user = userEvent.setup()
+    const round = [{ question: 'Is it sold abroad?', askedBy: ['Planner'], answer: 'No.' }]
+    api.sessionWhiteboard.mockResolvedValue({ goal: session.goal, rounds: [round] })
+    show()
+    await user.click(screen.getByRole('button', { name: 'Whiteboard' }))
+    const change = await screen.findByRole('button', {
+      name: 'Change the answer of question 1 of round 1'
+    })
+
+    // While an agent is in a turn, nothing is changed: it could not be told.
+    planner('working', [{ kind: 'sent', text: 'Ask.' }])
+    expect(change).toBeDisabled()
+    planner('waiting', [{ kind: 'sent', text: 'Ask.' }, { kind: 'turn_end' }])
+
+    await user.click(change)
+    const field = screen.getByRole('textbox', { name: 'New answer' })
+    expect(field).toHaveValue('No.')
+    const save = screen.getByRole('button', { name: 'Save and tell the agents' })
+    // The same answer is no change.
+    expect(save).toBeDisabled()
+    await user.clear(field)
+    await user.type(field, 'Yes, to Japan.')
+    api.sessionWhiteboard.mockResolvedValue({
+      goal: session.goal,
+      rounds: [[{ ...round[0], answer: 'Yes, to Japan.', before: 'No.', changedByUser: true }]]
+    })
+    await user.click(save)
+
+    expect(api.changeAnswer).toHaveBeenCalledWith(session.id, 0, 0, 'Yes, to Japan.')
+    expect(await screen.findByText('Changed by you')).toBeInTheDocument()
+    expect(screen.getByText('Before: No.')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'New answer' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the field open, and says why, when an answer could not be changed', async () => {
+    const user = userEvent.setup()
+    api.sessionWhiteboard.mockResolvedValue({
+      goal: session.goal,
+      rounds: [[{ question: 'Is it sold abroad?', askedBy: ['Planner'], answer: 'No.' }]]
+    })
+    api.changeAnswer.mockRejectedValueOnce(new Error('The answer could not be changed now.'))
+    show()
+    await user.click(screen.getByRole('button', { name: 'Whiteboard' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Change the answer of question 1 of round 1' })
+    )
+    const field = screen.getByRole('textbox', { name: 'New answer' })
+    await user.type(field, ' Never.')
+    await user.click(screen.getByRole('button', { name: 'Save and tell the agents' }))
+
+    expect(await screen.findByText('The answer could not be changed now.')).toBeInTheDocument()
+    expect(field).toHaveValue('No. Never.')
+  })
+
   it('keeps what the user writes for the questions, and shows it again in a session opened again', async () => {
     const user = userEvent.setup()
-    api.sessionQuestions.mockResolvedValueOnce({
-      round: 1,
-      questions: [
-        { text: 'Who buys the tea?', askedBy: ['Planner'] },
-        { text: 'Is it sold abroad?', askedBy: ['Planner'] }
-      ],
-      draftAnswers: ['Tea lov', '']
-    })
+    api.sessionQna.mockResolvedValueOnce(
+      waiting({
+        questions: [
+          { text: 'Who buys the tea?', askedBy: ['Planner'] },
+          { text: 'Is it sold abroad?', askedBy: ['Planner'] }
+        ],
+        draftAnswers: ['Tea lov', '']
+      })
+    )
     const onClose = vi.fn()
     show(onClose)
 
@@ -409,10 +627,9 @@ describe('SessionScreen', () => {
     api.answerQuestions.mockRejectedValueOnce(
       new Error('Wait until every agent has ended its turn, then send the answers.')
     )
-    api.sessionQuestions.mockResolvedValueOnce({
-      round: 2,
-      questions: [{ text: 'In which currency?', askedBy: ['Planner'] }]
-    })
+    api.sessionQna.mockResolvedValueOnce(
+      waiting({ questions: [{ text: 'In which currency?', askedBy: ['Planner'] }] }, 2)
+    )
     show()
 
     // What waited before the screen listened shows too.

@@ -1,4 +1,4 @@
-import type { QuestionsForUser } from '../../shared/api'
+import type { QnaState } from '../../shared/api'
 import type { ModeFence } from '../fence/rules'
 import type { TurnEnd } from '../session/live'
 import type { AgentTool } from '../tools/server'
@@ -25,11 +25,25 @@ export interface SessionBrief {
   agents: AgentBrief[]
 }
 
+/**
+ * What a message asks an agent to do in a way the code can check: the agent
+ * says it did by calling a tool of the app, and the mode knows whether the
+ * call came. The orchestrator asks when the turn of the agent ended.
+ */
+export interface AgentExpectation {
+  /** Whether the agent did what the message asks; asked when its turn ended. */
+  hasAgentAnswered(): boolean
+  /** What the agent is told, once, when its turn ended well and it did not. */
+  reminder: string
+}
+
 /** A message for one agent: it opens a turn of that agent. */
 export interface AgentMessage {
   /** The name of the agent the message is for. */
   agent: string
   text: string
+  /** What the agent owes by the end of the turn, when the message asks for something. */
+  expects?: AgentExpectation
 }
 
 /**
@@ -49,7 +63,9 @@ export interface Mode {
   messagesAtStart(brief: SessionBrief): AgentMessage[]
   /**
    * The messages to send when one agent ended its turn: it is done, it
-   * failed, or it was stopped. `reply` is all it wrote in that turn.
+   * failed, or it was stopped. `reply` is all it wrote in that turn. A turn
+   * that ended well without what its message expected is not told here at
+   * once: the agent is reminded first, and the turn told is that of the reminder.
    */
   messagesAfterAgentTurn(agent: string, end: TurnEnd, reply: string): AgentMessage[]
   /**
@@ -59,8 +75,25 @@ export interface Mode {
    * among them, and the end of its turn does not bring this moment.
    */
   messagesAfterEveryAgentTurn(lastReplies: ReadonlyMap<string, string>): AgentMessage[]
-  /** The questions of the agents that wait for the user; undefined while none do. */
-  questionsForUser(): QuestionsForUser | undefined
+  /**
+   * Calls `listener` each time something the window shows of the mode
+   * changed, such as when an agent handed its questions in with a tool. The
+   * orchestrator listens: every event of the session goes through it.
+   */
+  listenToChanges(listener: () => void): void
+  /** Where the questions of the agents are, for the window to show. */
+  qnaState(): QnaState
+  /**
+   * The messages to send when the user asked for the questions handed in so
+   * far to be gathered into one list. Throws when there is none to gather.
+   */
+  messagesAfterMergeRequest(): AgentMessage[]
+  /**
+   * The messages to send when the user left questions of the list that waits
+   * to the secretary, by their place in the list, from 0, with what the user
+   * wrote so far for the list. Throws when that cannot be done now.
+   */
+  messagesAfterDecideRequest(questions: number[], answers: string[]): AgentMessage[]
   /**
    * Keeps what the user wrote so far for the questions that wait, without
    * sending it. Nothing is kept when no question waits.
@@ -68,8 +101,14 @@ export interface Mode {
   keepDraftAnswers(answers: string[]): void
   /**
    * The messages to send when the user answered the questions that wait: one
-   * answer for each, in their order, an empty one for a question left without
-   * an answer. Throws when no question waits, or the answers do not match.
+   * answer for each, in their order. Throws when no question waits, the
+   * answers do not match, or one is empty.
    */
   messagesAfterUserAnswers(answers: string[]): AgentMessage[]
+  /**
+   * The messages to send when the user changed an answer that is on the
+   * whiteboard: `round` and `question` are its places, from 0. Throws when it
+   * cannot be changed.
+   */
+  messagesAfterAnswerChange(round: number, question: number, answer: string): AgentMessage[]
 }

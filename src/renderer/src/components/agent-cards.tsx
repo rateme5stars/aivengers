@@ -61,8 +61,6 @@ interface Failed {
  * names and sets up each one: the cards keep their size. The CLIs are looked
  * for each time the cards show; the form keeps the agents.
  */
-/** The choice of the secretary's CLI that means none: a list takes no empty value. */
-const NO_SECRETARY = 'none'
 
 export function AgentCards({
   agents,
@@ -387,8 +385,8 @@ export function AgentCards({
             </h3>
             <p className="text-sm text-muted-foreground">
               Gathers what the agents ask you, and merges the questions that ask the same, so that
-              you answer each once. It takes no part in the discussion. Without one, you get every
-              question as it was asked.
+              you answer each once. It also decides the questions you leave to it. It takes no part
+              in the discussion. Every session has one.
             </p>
           </div>
           <div
@@ -405,7 +403,7 @@ export function AgentCards({
             <div className="flex min-w-44 flex-1 flex-col gap-2">
               <Label htmlFor={`${id}-secretary-cli`}>CLI of the secretary</Label>
               <Select
-                value={secretary?.brand ?? NO_SECRETARY}
+                value={secretary?.brand ?? ''}
                 onValueChange={(brand) => {
                   const catalog = readCatalogs[brand]
                   setSecretary(
@@ -414,10 +412,9 @@ export function AgentCards({
                 }}
               >
                 <SelectTrigger id={`${id}-secretary-cli`} className="w-full">
-                  <SelectValue />
+                  <SelectValue placeholder="Choose…" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={NO_SECRETARY}>No secretary</SelectItem>
                   {clis
                     .filter((cli) => readCatalogs[cli.name] !== undefined)
                     .map((cli) => (

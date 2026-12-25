@@ -4,6 +4,7 @@ import { folderContents } from '../folders'
 import {
   MIN_AGENTS,
   SECRETARY_NAME,
+  type QuestionLimits,
   type Session,
   type StartRequest,
   type StartResult
@@ -75,8 +76,22 @@ export async function startSession(
     seen.add(key)
   }
 
-  if (request.secretary !== undefined && seen.has(SECRETARY_NAME.toLowerCase())) {
+  // What comes over from the window is checked as it is, whatever its type says.
+  const secretary = request.secretary as StartRequest['secretary'] | undefined
+  if (secretary === undefined) problems.push('Choose the CLI of the secretary.')
+  if (seen.has(SECRETARY_NAME.toLowerCase())) {
     problems.push(`No agent can be called “${SECRETARY_NAME}”: it is the name of the secretary.`)
+  }
+
+  const limits: QuestionLimits = {}
+  for (const [key, what] of [
+    ['maxQuestions', 'The most questions of an agent in a round'],
+    ['maxRounds', 'The number of rounds of questions']
+  ] as const) {
+    const value = request.limits?.[key]
+    if (value === undefined) continue
+    if (!Number.isInteger(value) || value < 1) problems.push(`${what} is a whole number from 1.`)
+    else limits[key] = value
   }
 
   // The files are copied when it starts: each must still be there.
@@ -91,7 +106,7 @@ export async function startSession(
   const brands = [
     ...new Set([
       ...request.agents.map((setting) => setting.brand),
-      ...(request.secretary === undefined ? [] : [request.secretary.brand])
+      ...(secretary === undefined ? [] : [secretary.brand])
     ])
   ]
   for (const brand of brands) {
@@ -118,18 +133,15 @@ export async function startSession(
       mode: request.mode,
       goal,
       agents,
-      ...(request.secretary === undefined
-        ? {}
-        : {
-            secretary: {
-              brand: request.secretary.brand,
-              name: SECRETARY_NAME,
-              model: request.secretary.model,
-              effort: request.secretary.effort,
-              mode: request.secretary.mode,
-              title: AGENTS.find((one) => one.name === request.secretary!.brand)!.title
-            }
-          }),
+      secretary: {
+        brand: secretary!.brand,
+        name: SECRETARY_NAME,
+        model: secretary!.model,
+        effort: secretary!.effort,
+        mode: secretary!.mode,
+        title: AGENTS.find((one) => one.name === secretary!.brand)!.title
+      },
+      ...(Object.keys(limits).length === 0 ? {} : { limits }),
       startedAt: now().toISOString()
     }
   }

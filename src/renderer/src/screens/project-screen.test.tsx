@@ -304,6 +304,9 @@ describe('ProjectScreen', () => {
       const add = await screen.findByRole('button', { name: 'Add Agent for Claude Code' })
       await user.click(add)
       await user.click(add)
+      // Every session has a secretary: its CLI is chosen like the fields of an agent.
+      await user.click(screen.getByRole('combobox', { name: 'CLI of the secretary' }))
+      await user.click(await screen.findByRole('option', { name: 'Claude Code' }))
       if (choose) await chooseModes(user)
       return { onStart, user }
     }
@@ -334,12 +337,33 @@ describe('ProjectScreen', () => {
         agents: [
           { brand: 'claude', name: 'Claude Code 1', model: 'opus', effort: '', mode: 'plan' },
           { brand: 'claude', name: 'Claude Code 2', model: 'opus', effort: '', mode: 'plan' }
-        ]
+        ],
+        secretary: { brand: 'claude', model: 'opus', effort: '', mode: 'plan' }
       })
       // The session screen gets what the CLI of each agent offers, as the form read it.
       expect(onStart).toHaveBeenCalledWith(SESSION, {
         claude: expect.objectContaining({ name: 'claude' })
       })
+    })
+
+    it('sends the limits on the questions the user set, and none when the fields are empty', async () => {
+      const { user } = await openForm(async () => ({ session: SESSION }))
+      await user.type(screen.getByRole('textbox', { name: 'What you want' }), 'A shop')
+      await user.type(
+        screen.getByRole('spinbutton', { name: 'Questions per agent in a round, at most' }),
+        '5'
+      )
+
+      await user.click(screen.getByRole('button', { name: 'Start session' }))
+      expect(window.api.startSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({ limits: { maxQuestions: 5 } })
+      )
+
+      await user.type(screen.getByRole('spinbutton', { name: 'Rounds of questions' }), '3')
+      await user.click(screen.getByRole('button', { name: 'Start session' }))
+      expect(window.api.startSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({ limits: { maxQuestions: 5, maxRounds: 3 } })
+      )
     })
 
     it('sends the files every agent gets with what the user wants', async () => {

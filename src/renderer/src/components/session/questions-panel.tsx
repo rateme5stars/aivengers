@@ -1,8 +1,9 @@
 import { useId, useRef } from 'react'
-import { ArrowDown, Check, SendHorizontal } from 'lucide-react'
-import type { QuestionsForUser } from '@shared/api'
+import { ArrowDown, Check, Gavel, LoaderCircle, SendHorizontal } from 'lucide-react'
+import type { QuestionsList, SecretaryDecision } from '@shared/api'
 import { AskedBy } from '@/components/session/asked-by'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -12,14 +13,21 @@ import { Textarea } from '@/components/ui/textarea'
  * asked it, and a field for the answer. The answers go to every agent at once.
  */
 export function QuestionsPanel({
+  round,
   questions,
+  status,
   agents,
   answers,
   onChange,
   onSend,
-  sending
+  sending,
+  onDecide
 }: {
-  questions: QuestionsForUser
+  /** The number of the round the questions are of. */
+  round: number
+  questions: QuestionsList
+  /** Where the round is, shown above the questions. */
+  status: React.ReactNode
   /** The agents of the session: a name tells its CLI, for the colour and the logo. */
   agents: { name: string; brand: string }[]
   /** What the user wrote so far, one for each question. */
@@ -28,6 +36,11 @@ export function QuestionsPanel({
   onSend: () => void
   /** While the answers are on their way. */
   sending: boolean
+  /**
+   * Leaves questions to the secretary, by their place in the list: one, or
+   * all that have no answer at once. Absent in a session without a secretary.
+   */
+  onDecide?: (places: number[]) => void
 }): React.JSX.Element {
   const id = useId()
   const count = questions.questions.length
@@ -35,6 +48,19 @@ export function QuestionsPanel({
   const setAnswer = (index: number, answer: string): void =>
     onChange(questions.questions.map((_, at) => (at === index ? answer : (answers[at] ?? ''))))
   const answered = answers.filter((answer) => answer.trim() !== '').length
+  const deciding = questions.deciding ?? []
+  const busy = deciding.length > 0
+  /** The questions without an answer, by their place: the ones one click leaves to the secretary. */
+  const unanswered = questions.questions.flatMap((_, index) =>
+    (answers[index] ?? '').trim() === '' ? [index] : []
+  )
+  /** The decision of the secretary that stands as the answer of a question; undefined once the user changed it. */
+  const decidedAt = (index: number): SecretaryDecision | undefined => {
+    const decision = questions.decisions?.[index]
+    return decision !== undefined && (answers[index] ?? '').trim() === decision.answer
+      ? decision
+      : undefined
+  }
   /** The box of each question, by its place in the list. */
   const boxes = useRef(new Map<number, HTMLLIElement>())
   /** The question the user was last taken to: the next one is looked for after it. */
@@ -64,7 +90,7 @@ export function QuestionsPanel({
       aria-labelledby={`${id}-title`}
       onSubmit={(event) => {
         event.preventDefault()
-        if (!sending) onSend()
+        if (!sending && !busy && answered === count) onSend()
       }}
     >
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -74,16 +100,23 @@ export function QuestionsPanel({
               Questions for you
             </h2>
             <p className="text-sm text-muted-foreground">
-              Round {questions.round}: {count === 1 ? '1 question' : `${count} questions`}. Your
-              answers go on the whiteboard word for word, and every agent reads them.
+              Round {round}: {count === 1 ? '1 question' : `${count} questions`}. Your answers go on
+              the whiteboard word for word, and every agent reads them.
             </p>
           </div>
+          {status}
           {questions.problem !== undefined && (
             <Alert variant="destructive">
               <AlertTitle>The questions are not merged</AlertTitle>
               <AlertDescription>
                 {questions.problem} Here is every question as it was asked.
               </AlertDescription>
+            </Alert>
+          )}
+          {questions.decideProblem !== undefined && (
+            <Alert variant="destructive">
+              <AlertTitle>The secretary decided nothing</AlertTitle>
+              <AlertDescription>{questions.decideProblem}</AlertDescription>
             </Alert>
           )}
           <ol className="flex flex-col gap-3" aria-label="Questions of the agents">
@@ -127,6 +160,35 @@ export function QuestionsPanel({
                     })}
                   </ul>
                 )}
+                {onDecide !== undefined && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {deciding.includes(index) ? (
+                      <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                        <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />
+                        The secretary is deciding…
+                      </p>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => onDecide([index])}
+                      >
+                        <Gavel data-icon="inline-start" />
+                        Let the secretary decide
+                      </Button>
+                    )}
+                    {decidedAt(index) !== undefined && (
+                      <>
+                        <Badge variant="secondary">Decided by the secretary</Badge>
+                        <p className="text-sm text-muted-foreground">
+                          Why: {decidedAt(index)!.reason}
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
                 <Textarea
                   id={`${id}-${index}`}
                   className="max-h-60"
@@ -146,7 +208,10 @@ export function QuestionsPanel({
       <div className="flex flex-wrap items-center justify-end gap-3 border-t p-3">
         <p className="text-sm text-muted-foreground" aria-live="polite">
           {answered}/{count} answered.
-          {answered < count && ' A question left empty is told to the agents as not answered.'}
+          {answered < count &&
+            (onDecide === undefined
+              ? ' Answer every question to send.'
+              : ' Answer every question, or let the secretary decide the rest, to send.')}
         </p>
         {answered < count && (
           <Button type="button" variant="outline" onClick={showNextUnanswered}>
@@ -154,7 +219,27 @@ export function QuestionsPanel({
             Next unanswered
           </Button>
         )}
-        <Button type="submit" disabled={sending}>
+        {onDecide !== undefined && unanswered.length > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onDecide(unanswered)}
+          >
+            {busy ? (
+              <LoaderCircle
+                data-icon="inline-start"
+                className="animate-spin motion-reduce:animate-none"
+              />
+            ) : (
+              <Gavel data-icon="inline-start" />
+            )}
+            {busy
+              ? 'The secretary is deciding…'
+              : `Let the secretary decide the ${unanswered.length} unanswered`}
+          </Button>
+        )}
+        <Button type="submit" disabled={sending || busy || answered < count}>
           <SendHorizontal data-icon="inline-start" />
           Send answers
         </Button>

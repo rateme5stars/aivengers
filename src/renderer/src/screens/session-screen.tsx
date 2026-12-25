@@ -11,7 +11,7 @@ import { toast } from 'sonner'
 import type {
   AgentCatalog,
   Project,
-  QuestionsForUser,
+  QnaState,
   Session,
   SessionSnapshot,
   WhiteboardView
@@ -22,6 +22,7 @@ import { AgentChat } from '@/components/session/agent-chat'
 import { Discussion } from '@/components/session/discussion'
 import { PermissionDialog } from '@/components/session/permission-dialog'
 import { QuestionsPanel } from '@/components/session/questions-panel'
+import { RoundStatus } from '@/components/session/round-status'
 import { WhiteboardPanel } from '@/components/session/whiteboard-panel'
 import { Button } from '@/components/ui/button'
 import {
@@ -54,6 +55,12 @@ const PANEL = 'mt-0 flex min-h-0 min-w-0 flex-1 flex-col'
 
 /** The view of the questions that wait for the user. No agent has this name: a name starts with no space. */
 const QUESTIONS_TAB = ' questions'
+/** Tells one list of questions from another; empty when none waits. */
+const listKey = (qna: QnaState | null): string =>
+  qna?.list === undefined
+    ? ''
+    : JSON.stringify([qna.round, qna.list.questions.map((question) => question.text)])
+
 /** How long after the last key what the user writes for the questions is kept. */
 const DRAFT_WAIT_MS = 400
 /** The view of the whiteboard, named the same way. */
@@ -191,8 +198,10 @@ export function SessionScreen({
   const catalogs = useCatalogs(first, session, snapshot)
   /** "discussion", "questions", or the name of the agent whose side shows. */
   const [tab, setTab] = useState('discussion')
-  /** The questions of the agents that wait for the user; null when none do. */
-  const [questions, setQuestions] = useState<QuestionsForUser | null>(null)
+  /** Where the questions of the agents are; null before it is read. */
+  const [qna, setQna] = useState<QnaState | null>(null)
+  const questions = qna?.list ?? null
+  const [merging, setMerging] = useState(false)
   /** What the user wrote so far for them: kept while another view shows. */
   const [answers, setAnswers] = useState<string[]>([])
   const [sending, setSending] = useState(false)
@@ -211,30 +220,40 @@ export function SessionScreen({
     return () => {
       current = false
     }
-  }, [session.id, onBoard, questions])
+  }, [session.id, onBoard, qna?.round])
 
   useEffect(() => {
-    /** New questions show at once unless the user is with an agent. */
-    const takeQuestions = (next: QuestionsForUser | null): void => {
-      setQuestions((now) => {
+    /** A new list shows at once unless the user is with an agent. */
+    const takeQna = (next: QnaState): void => {
+      setQna((now) => {
         // What was written and not sent before the session was closed comes back.
-        if (next?.round !== now?.round) setAnswers(next?.draftAnswers ?? [])
+        // A list with other questions starts empty: the answers were for the old ones.
+        if (listKey(next) === listKey(now)) {
+          // What the secretary has just decided takes its place among the answers.
+          const before = now?.list?.decisions ?? {}
+          const fresh = Object.entries(next.list?.decisions ?? {}).filter(
+            ([place, one]) => before[Number(place)]?.answer !== one.answer
+          )
+          if (fresh.length > 0) {
+            setAnswers((answers) => {
+              const filled = (next.list?.questions ?? []).map((_, at) => answers[at] ?? '')
+              for (const [place, one] of fresh) filled[Number(place)] = one.answer
+              return filled
+            })
+          }
+        } else {
+          setAnswers(next.list?.draftAnswers ?? [])
+          if (next.list !== undefined) setTab((tab) => (tab === 'discussion' ? QUESTIONS_TAB : tab))
+        }
         return next
       })
-      setTab((now) =>
-        next !== null && now === 'discussion'
-          ? QUESTIONS_TAB
-          : next === null && now === QUESTIONS_TAB
-            ? 'discussion'
-            : now
-      )
     }
-    const stop = window.api.onQuestions((id, next) => {
-      if (id === session.id) takeQuestions(next)
+    const stop = window.api.onQna((id, next) => {
+      if (id === session.id) takeQna(next)
     })
-    // What waited before the screen listened.
-    void window.api.sessionQuestions(session.id).then((next) => {
-      if (next !== null) takeQuestions(next)
+    // Where they were before the screen listened.
+    void window.api.sessionQna(session.id).then((next) => {
+      if (next !== null) takeQna(next)
     })
     return stop
   }, [session.id])
@@ -255,15 +274,15 @@ export function SessionScreen({
 
   // What the user writes is kept a moment after the last key, so that it is
   // there when the session opens again.
-  const round = questions?.round
+  const list = listKey(qna)
   useEffect(() => {
-    if (round === undefined || answers.every((answer) => answer === '')) return
+    if (list === '' || answers.every((answer) => answer === '')) return
     const timer = setTimeout(
       () => void window.api.keepDraftAnswers(session.id, answers).catch(() => undefined),
       DRAFT_WAIT_MS
     )
     return () => clearTimeout(timer)
-  }, [session.id, round, answers])
+  }, [session.id, list, answers])
 
   /** Sends the answers to the agents; they stay on the screen when they could not go. */
   function sendAnswers(): void {
@@ -276,6 +295,27 @@ export function SessionScreen({
       )
       .catch((error) => toast.error(errorText(error)))
       .finally(() => setSending(false))
+  }
+
+  /** Changes an answer on the whiteboard, and shows the whiteboard as it is then. */
+  async function changeAnswer(round: number, question: number, answer: string): Promise<void> {
+    try {
+      await window.api.changeAnswer(session.id, round, question, answer)
+    } catch (error) {
+      toast.error(errorText(error))
+      throw error
+    }
+    const next = await window.api.sessionWhiteboard(session.id)
+    if (next !== null) setBoard(next)
+  }
+
+  /** Has the questions handed in so far gathered into one list. */
+  function mergeQuestions(): void {
+    setMerging(true)
+    window.api
+      .mergeQuestions(session.id)
+      .catch((error) => toast.error(errorText(error)))
+      .finally(() => setMerging(false))
   }
 
   function closeSession(): void {
@@ -295,6 +335,16 @@ export function SessionScreen({
     ...(secretary !== undefined && snapshot.agents[secretary.name] !== undefined ? [secretary] : [])
   ]
   const side = inSight.find((agent) => agent.name === tab)
+  const roundStatus = qna !== null && (
+    <RoundStatus
+      qna={qna}
+      agents={session.agents}
+      views={snapshot.agents}
+      hasSecretary={secretary !== undefined}
+      onMerge={mergeQuestions}
+      merging={merging}
+    />
+  )
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -342,7 +392,7 @@ export function SessionScreen({
                       <span>Whiteboard</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
-                  {questions !== null && (
+                  {qna !== null && (
                     <SidebarMenuItem>
                       <SidebarMenuButton
                         tooltip="Questions for you"
@@ -353,7 +403,9 @@ export function SessionScreen({
                         <CircleHelp />
                         <span>Questions</span>
                       </SidebarMenuButton>
-                      <SidebarMenuBadge>{questions.questions.length}</SidebarMenuBadge>
+                      {questions !== null && (
+                        <SidebarMenuBadge>{questions.questions.length}</SidebarMenuBadge>
+                      )}
                     </SidebarMenuItem>
                   )}
                   {inSight.map((agent) => {
@@ -393,17 +445,43 @@ export function SessionScreen({
         </Sidebar>
 
         <main className={PANEL}>
-          {tab === QUESTIONS_TAB && questions !== null ? (
+          {tab === QUESTIONS_TAB && qna !== null && questions === null ? (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="mx-auto flex max-w-7xl flex-col gap-4">
+                <h2 className="text-base font-semibold">Questions for you</h2>
+                {roundStatus}
+              </div>
+            </div>
+          ) : tab === QUESTIONS_TAB && qna !== null && questions !== null ? (
             <QuestionsPanel
+              round={qna.round}
+              status={roundStatus}
               questions={questions}
               agents={session.agents}
               answers={answers}
               onChange={setAnswers}
               onSend={sendAnswers}
               sending={sending}
+              {...(secretary === undefined
+                ? {}
+                : {
+                    onDecide: (places: number[]) =>
+                      runRequest(
+                        window.api.decideQuestions(
+                          session.id,
+                          places,
+                          (qna.list?.questions ?? []).map((_, index) => answers[index] ?? '')
+                        )
+                      )
+                  })}
             />
           ) : onBoard ? (
-            <WhiteboardPanel board={board} agents={session.agents} />
+            <WhiteboardPanel
+              board={board}
+              agents={session.agents}
+              agentsWork={Object.values(snapshot.agents).some((view) => view.status === 'working')}
+              onChangeAnswer={changeAnswer}
+            />
           ) : side === undefined ? (
             <Discussion
               messages={[

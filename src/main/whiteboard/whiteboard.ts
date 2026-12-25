@@ -40,6 +40,26 @@ export class Whiteboard {
     return this.rounds.length
   }
 
+  /**
+   * Changes an answer the user gave: `round` and `place` say which, from 0.
+   * What the answer was is kept beside it. Returns the question as it is now.
+   * Throws when there is no such question, or the answer is empty or the same.
+   */
+  changeAnswer(round: number, place: number, answer: string): AnsweredQuestion {
+    const one = this.rounds[round]?.[place]
+    if (one === undefined) throw new Error('This question is not on the whiteboard.')
+    const now = answer.trim()
+    if (now === '') throw new Error('The answer is empty: write the new answer.')
+    if (now === one.answer.trim()) throw new Error('The answer is the same as before.')
+    one.before = one.answer.trim()
+    one.answer = now
+    one.changedByUser = true
+    // It is the user's own answer now, whoever decided the one before.
+    delete one.decidedBySecretary
+    this.onChange()
+    return { ...one, askedBy: [...one.askedBy] }
+  }
+
   /** The rounds of answered questions, the first round first. */
   readAnsweredRounds(): AnsweredQuestion[][] {
     return this.rounds.map((round) => round.map((one) => ({ ...one, askedBy: [...one.askedBy] })))
@@ -63,7 +83,12 @@ export class Whiteboard {
           `Asked by: ${one.askedBy.join(', ')}`,
           one.answer.trim() === ''
             ? 'Answer: (the user gave no answer)'
-            : `Answer: ${one.answer.trim()}`
+            : one.decidedBySecretary
+              ? `Answer (decided by the secretary, at the request of the user): ${one.answer.trim()}`
+              : one.changedByUser
+                ? `Answer (changed by the user): ${one.answer.trim()}`
+                : `Answer: ${one.answer.trim()}`,
+          ...(one.changedByUser && one.before !== undefined ? [`Before: ${one.before}`] : [])
         )
       })
     })

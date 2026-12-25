@@ -2,7 +2,7 @@ import { readdir, readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { expect, test } from '@playwright/test'
 import { projectFolder } from '../src/main/session/store'
-import { installFakeAgy, launch, makeHome } from './app'
+import { chooseSecretary, FAKE_AGY_FIELDS, installFakeAgy, launch, makeHome } from './app'
 
 // The files the user gives every agent with the goal, and those of one agent:
 // the session keeps its own copy, each agent reads what it was given from
@@ -57,6 +57,7 @@ test('the files given with the goal reach their agents, and go with the session'
     }, costs)
     await first.getByRole('button', { name: 'Attach files for Antigravity 1…' }).click()
     await expect(first.getByText('costs.xlsx')).toBeVisible()
+    await chooseSecretary(page, 'Antigravity', FAKE_AGY_FIELDS)
     await page.getByRole('button', { name: 'Start session' }).click()
 
     // 3. The goal shows with its file, and the session keeps a copy of its own.

@@ -1,7 +1,7 @@
 import { access } from 'fs/promises'
 import { join } from 'path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { installFakeAgy, launch, makeHome } from './app'
+import { chooseSecretary, FAKE_AGY_FIELDS, installFakeAgy, launch, makeHome } from './app'
 
 // A whole session with agents that answer: two of the fake agy, which answers
 // from a script (fake-agy.js). Everything else is the app, as a user runs it.
@@ -57,6 +57,7 @@ test('the agents answer, ask permission, stop when told, and go on after a resta
         await page.getByRole('option', { name: option, exact: true }).click()
       }
     }
+    await chooseSecretary(page, 'Antigravity', FAKE_AGY_FIELDS)
     await page.getByRole('button', { name: 'Start session' }).click()
 
     // 1. Each agent answers the goal, in a conversation of its own.

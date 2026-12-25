@@ -149,8 +149,22 @@ export interface StartRequest {
   files?: string[]
   /** The agents, with what the user chose for each. */
   agents: AgentSetting[]
-  /** The secretary, when the user chose one. */
-  secretary?: SecretarySetting
+  /** The secretary: every session has one. */
+  secretary: SecretarySetting
+  /** The limits on the questions of the agents, when the user set some. */
+  limits?: QuestionLimits
+}
+
+/**
+ * The limits the user sets on the questions of the agents. Each is a whole
+ * number from 1; one left out is no limit. The agents are told them, and
+ * the app holds them to both.
+ */
+export interface QuestionLimits {
+  /** The most questions an agent asks in one round. */
+  maxQuestions?: number
+  /** The number of rounds of questions: after the last, the agents ask nothing more. */
+  maxRounds?: number
 }
 
 /**
@@ -169,8 +183,13 @@ export interface Session {
   title?: string
   /** Each with the product name of its CLI. */
   agents: (AgentSetting & { title: string })[]
-  /** The secretary, when the session has one: named SECRETARY_NAME, and not among `agents`. */
+  /**
+   * The secretary, named SECRETARY_NAME, and not among `agents`. Absent only
+   * in a session kept before every session had one.
+   */
   secretary?: AgentSetting & { title: string }
+  /** The limits on the questions of the agents, when the user set some. */
+  limits?: QuestionLimits
   /** When it started, as an ISO time. */
   startedAt: string
 }
@@ -260,10 +279,16 @@ export interface QuestionForUser {
   askedBy: string[]
 }
 
-/** The questions of one round, which wait for the user to answer. */
-export interface QuestionsForUser {
-  /** The number of the round, from 1. */
-  round: number
+/** What the secretary decided for one question, in the user's place. */
+export interface SecretaryDecision {
+  /** The answer it decided. */
+  answer: string
+  /** Why, in a sentence: for the user who reviews it. It does not go on the whiteboard. */
+  reason: string
+}
+
+/** The questions that wait for the user to answer, as one list. */
+export interface QuestionsList {
   questions: QuestionForUser[]
   /** Why nobody merged them, when the secretary could not. */
   problem?: string
@@ -272,6 +297,43 @@ export interface QuestionsForUser {
    * so that it is there when the session opens again. Absent when nothing was written.
    */
   draftAnswers?: string[]
+  /**
+   * What the secretary decided in the user's place, by the place of the
+   * question in the list, from 0. The user can still change it before sending.
+   */
+  decisions?: Record<number, SecretaryDecision>
+  /** The questions the secretary decides now, by their place in the list, from 0. */
+  deciding?: number[]
+  /** Why the secretary decided nothing, when it could not. */
+  decideProblem?: string
+}
+
+/**
+ * What an agent handed in for a round of questions, with a tool of the app:
+ * its questions, or that it has none. An agent that handed in nothing has no
+ * signal: it works still, it failed, or it did not do what it was told.
+ */
+export type AgentSignal = { kind: 'asked'; questions: string[] } | { kind: 'none' }
+
+/** Where the questions of the agents are, in the round that runs. */
+export interface QnaState {
+  /** The number of the round, from 1. */
+  round: number
+  /** What each agent handed in for this round, by its name; an agent without a signal is not there. */
+  signals: Record<string, AgentSignal>
+  /** The agents that read the whiteboard in this round, by name. */
+  readBy: string[]
+  /** Whether the secretary merges the questions now. */
+  merging: boolean
+  /**
+   * Why the questions are over, when they are. "rounds": the user answered
+   * the last round the session allows, the agents ask nothing more, and
+   * `round` is a round that never runs. "no-questions": every agent said it
+   * has none left in this round; one that asks after all opens them again.
+   */
+  closed?: 'rounds' | 'no-questions'
+  /** The questions that wait for the user, once the user had them gathered. */
+  list?: QuestionsList
 }
 
 /** One question the user answered, as it is written on the whiteboard. */
@@ -279,8 +341,13 @@ export interface AnsweredQuestion {
   question: string
   /** The agents that asked it, by name. */
   askedBy: string[]
-  /** What the user answered, word for word; empty when the user gave no answer. */
+  /** What the user answered, word for word. Empty only in a session kept before every question had to be answered. */
   answer: string
+  /** Set when the answer is the secretary's, which the user asked to decide and sent as it was. */
+  decidedBySecretary?: true
+  /** Set when the user changed the answer after it was sent; `before` is what it was until then. */
+  changedByUser?: true
+  before?: string
 }
 
 /** What is on the whiteboard of a session, as the window shows it. */
@@ -291,8 +358,8 @@ export interface WhiteboardView {
   rounds: AnsweredQuestion[][]
 }
 
-/** The channel on which the main process says which questions wait for the user. */
-export const QUESTIONS_CHANNEL = 'session:questions'
+/** The channel on which the main process says where the questions of the agents are. */
+export const QNA_CHANNEL = 'session:qna'
 
 /** The channel on which the main process sends each new snapshot of the session. */
 export const SNAPSHOT_CHANNEL = 'session:snapshot'
@@ -302,10 +369,10 @@ export interface ApiEvents {
   /** Calls `listener` with each new snapshot of every running session; returns how to stop. */
   onSnapshot(listener: (snapshot: SessionSnapshot) => void): () => void
   /**
-   * Calls `listener` when the questions that wait for the user change, with the
-   * id of the session; null when none wait any more. Returns how to stop.
+   * Calls `listener` when the questions of the agents change in a session: an
+   * agent handed some in, the secretary merges, a list waits. Returns how to stop.
    */
-  onQuestions(listener: (session: string, questions: QuestionsForUser | null) => void): () => void
+  onQna(listener: (session: string, state: QnaState) => void): () => void
 }
 
 /** What the bridge answers itself, without asking the main process. */
@@ -378,19 +445,39 @@ export interface Api {
   sessionSnapshot(session: string): Promise<SessionSnapshot | null>
   /** What is on the whiteboard of a running session; null when it does not run. */
   sessionWhiteboard(session: string): Promise<WhiteboardView | null>
-  /** The questions of a running session that wait for the user; null when none do. */
-  sessionQuestions(session: string): Promise<QuestionsForUser | null>
+  /** Where the questions of the agents are in a running session; null when it does not run. */
+  sessionQna(session: string): Promise<QnaState | null>
+  /**
+   * Gathers the questions the agents handed in so far into one list for the
+   * user: the secretary merges them, when the session has one. Agents that
+   * handed in nothing are left out. A list that waited is replaced.
+   */
+  mergeQuestions(session: string): Promise<void>
+  /**
+   * Leaves questions of the list that waits to the secretary, by their place
+   * in the list, from 0: it decides them in one turn, and each decision shows
+   * as the answer of its question, for the user to change or send. `answers`
+   * is what the user wrote so far for the list: the secretary decides in
+   * agreement with it.
+   */
+  decideQuestions(session: string, questions: number[], answers: string[]): Promise<void>
   /**
    * Keeps what the user wrote so far for the questions that wait, without
    * sending it: it is there when the session opens again.
    */
   keepDraftAnswers(session: string, answers: string[]): Promise<void>
   /**
-   * Answers the questions that wait, one answer for each, in their order; an
-   * empty one says the user gave no answer. The answers go on the whiteboard,
-   * and every agent is told to read them.
+   * Answers the questions that wait, one answer for each, in their order;
+   * none may be empty. The answers go on the whiteboard, and every agent is
+   * told to read them.
    */
   answerQuestions(session: string, answers: string[]): Promise<void>
+  /**
+   * Changes an answer that is on the whiteboard: `round` and `question` are
+   * its places, from 0. The whiteboard keeps what the answer was, and every
+   * agent is told to read it again. Refused while an agent is in a turn.
+   */
+  changeAnswer(session: string, round: number, question: number, answer: string): Promise<void>
   /** Ends a running session: the CLI of every agent stops. The session is kept. */
   closeSession(session: string): Promise<void>
   /** The kept sessions of a project, the most recent first. */
@@ -433,9 +520,12 @@ const METHODS: Record<keyof Api, true> = {
   answerPermission: true,
   sessionSnapshot: true,
   sessionWhiteboard: true,
-  sessionQuestions: true,
+  sessionQna: true,
+  mergeQuestions: true,
+  decideQuestions: true,
   keepDraftAnswers: true,
   answerQuestions: true,
+  changeAnswer: true,
   closeSession: true,
   listSessions: true,
   openSession: true,

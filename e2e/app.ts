@@ -2,7 +2,7 @@ import { constants } from 'fs'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises'
 import { homedir, tmpdir } from 'os'
 import { basename, join, resolve } from 'path'
-import { _electron as electron, type ElectronApplication } from '@playwright/test'
+import { _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import { personalRoots, isInside } from '../src/main/fence/rules'
 
 const BUILT = resolve('.tmp/e2e/main/index.js')
@@ -93,3 +93,26 @@ export async function launch(
   }, folder)
   return app
 }
+
+/**
+ * Chooses the secretary of the session in the form: its CLI by product name,
+ * then each field given. Every session has a secretary.
+ */
+export async function chooseSecretary(
+  page: Page,
+  cli: string,
+  fields: [field: string, option: string][] = []
+): Promise<void> {
+  const section = page.getByRole('region', { name: 'Secretary' })
+  for (const [field, option] of [['CLI of the secretary', cli], ...fields]) {
+    await section.getByRole('combobox', { name: field }).click()
+    await page.getByRole('option', { name: option, exact: true }).click()
+  }
+}
+
+/** The fields the fake agy leaves for the user to choose. */
+export const FAKE_AGY_FIELDS: [string, string][] = [
+  ['Model', 'Fake Model'],
+  ['Effort', 'low'],
+  ['Permission mode', 'accept-edits']
+]

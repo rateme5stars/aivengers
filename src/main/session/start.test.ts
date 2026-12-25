@@ -11,7 +11,8 @@ const REQUEST: StartRequest = {
     { brand: 'claude', name: ' Planner ', model: 'opus', effort: 'high', mode: '' },
     { brand: 'claude', name: 'Critic', model: 'haiku', effort: '', mode: '' },
     { brand: 'agy', name: 'Antigravity 1', model: 'gemini', effort: '', mode: 'plan' }
-  ]
+  ],
+  secretary: { brand: 'claude', model: 'haiku', effort: '', mode: '' }
 }
 
 const FOUND: Located = { file: '/bin/x', env: {} }
@@ -42,6 +43,7 @@ describe('startSession', () => {
           { ...REQUEST.agents[1], title: 'Claude Code' },
           { ...REQUEST.agents[2], title: 'Antigravity' }
         ],
+        secretary: { ...REQUEST.secretary, name: 'Secretary', title: 'Claude Code' },
         startedAt: '2026-12-19T12:00:00.000Z'
       }
     })
@@ -144,6 +146,42 @@ describe('startSession', () => {
     })
   })
 
+  it('takes the limits on the questions, each a whole number from 1', async () => {
+    const started = await startSession(
+      { ...REQUEST, limits: { maxQuestions: 5, maxRounds: 1 } },
+      place(['claude', 'agy'])
+    )
+    expect('session' in started && started.session.limits).toEqual({
+      maxQuestions: 5,
+      maxRounds: 1
+    })
+
+    // No limit set: the session has none.
+    const free = await startSession(REQUEST, place(['claude', 'agy']))
+    expect('session' in free && 'limits' in free.session).toBe(false)
+
+    expect(
+      await startSession(
+        { ...REQUEST, limits: { maxQuestions: 0, maxRounds: 1.5 } },
+        place(['claude', 'agy'])
+      )
+    ).toEqual({
+      problems: [
+        'The most questions of an agent in a round is a whole number from 1.',
+        'The number of rounds of questions is a whole number from 1.'
+      ]
+    })
+  })
+
+  it('starts no session without a secretary', async () => {
+    const without: Partial<StartRequest> = { ...REQUEST }
+    delete without.secretary
+
+    expect(await startSession(without as StartRequest, place(['claude', 'agy']))).toEqual({
+      problems: ['Choose the CLI of the secretary.']
+    })
+  })
+
   it('takes the secretary the user chose, under its own name and outside the agents', async () => {
     const secretary = { brand: 'grok', model: 'fast', effort: '', mode: '' }
     const started = await startSession({ ...REQUEST, secretary }, place(['claude', 'agy', 'grok']))
@@ -165,10 +203,6 @@ describe('startSession', () => {
     ).toEqual({
       problems: ['No agent can be called “Secretary”: it is the name of the secretary.']
     })
-    // Without a secretary the name is free.
-    expect(
-      'session' in (await startSession({ ...REQUEST, agents: named }, place(['claude', 'agy'])))
-    ).toBe(true)
   })
 
   it('needs two agents or more', async () => {
@@ -176,7 +210,7 @@ describe('startSession', () => {
     expect(await startSession(one, place(['claude']))).toEqual({
       problems: ['Add 2 agents or more.']
     })
-    expect(await startSession({ ...REQUEST, agents: [] }, place([]))).toEqual({
+    expect(await startSession({ ...REQUEST, agents: [] }, place(['claude']))).toEqual({
       problems: ['Add 2 agents or more.']
     })
   })

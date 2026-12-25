@@ -2,12 +2,12 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   API_METHODS,
   channelOf,
-  QUESTIONS_CHANNEL,
+  QNA_CHANNEL,
   SNAPSHOT_CHANNEL,
   type Api,
   type ApiEvents,
   type ApiLocal,
-  type QuestionsForUser,
+  type QnaState,
   type SessionSnapshot
 } from '../shared/api'
 
@@ -28,14 +28,11 @@ const events: ApiEvents = {
     ipcRenderer.on(SNAPSHOT_CHANNEL, handler)
     return () => ipcRenderer.removeListener(SNAPSHOT_CHANNEL, handler)
   },
-  onQuestions(listener) {
-    const handler = (
-      _event: Electron.IpcRendererEvent,
-      session: string,
-      questions: QuestionsForUser | null
-    ): void => listener(session, questions)
-    ipcRenderer.on(QUESTIONS_CHANNEL, handler)
-    return () => ipcRenderer.removeListener(QUESTIONS_CHANNEL, handler)
+  onQna(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, session: string, state: QnaState): void =>
+      listener(session, state)
+    ipcRenderer.on(QNA_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(QNA_CHANNEL, handler)
   }
 }
 

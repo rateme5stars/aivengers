@@ -5,7 +5,8 @@ import { join } from 'path'
 import type {
   AgentView,
   AnsweredQuestion,
-  QuestionsForUser,
+  QnaState,
+  QuestionForUser,
   Session,
   SessionInfo
 } from '../../shared/api'
@@ -28,8 +29,18 @@ export interface Saved {
    * answered, round by round. Absent in a session kept before it had one.
    */
   answeredRounds?: AnsweredQuestion[][]
-  /** The questions that wait for the user, with what the user wrote and did not send. */
-  waitingQuestions?: QuestionsForUser
+  /**
+   * Where the questions of the agents were: what each handed in for the round,
+   * and the list that waits for the user with what the user wrote and did not send.
+   */
+  qna?: QnaState
+  /** The list that waited, in a session kept before the app kept `qna`. */
+  waitingQuestions?: {
+    round: number
+    questions: QuestionForUser[]
+    problem?: string
+    draftAnswers?: string[]
+  }
   updatedAt: string
 }
 

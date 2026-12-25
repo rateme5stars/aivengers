@@ -1,15 +1,15 @@
 import { expect, test } from '@playwright/test'
 import { installFakeAgy, launch, makeHome } from './app'
 
-// A round of questions: two agents ask the user the same two questions, the
-// secretary merges them and hands them in with the app's tool, the user
-// answers, and the agents read the answers on the whiteboard. The agents and
+// A round of questions: two agents hand the same two questions in with the
+// app's tool, the user has them merged, the secretary merges them and hands
+// them in with its own tool, the user answers, and the agents read the answers on the whiteboard. The agents and
 // the secretary are the fake agy, which answers from a script.
 
 // The tools of the app reach an agent inside the fence, which the tests have on macOS.
 test.skip(process.platform !== 'darwin', 'the fence of the tests is the one of macOS')
 
-test('the agents ask, the secretary merges, the user answers, and the agents read the whiteboard', async () => {
+test('the agents hand their questions in, the user has them merged, the secretary merges, the user answers, and the agents read the whiteboard', async () => {
   const home = await makeHome()
   const project = await home.folder('tea-shop')
   const agy = await installFakeAgy(home)
@@ -47,8 +47,19 @@ test('the agents ask, the secretary merges, the user answers, and the agents rea
     await choose(secretary, [['CLI of the secretary', 'Antigravity'], ...fields])
     await page.getByRole('button', { name: 'Start session' }).click()
 
-    // The agents ask; then the secretary comes into sight and does its work.
+    // The agents hand their questions in. Nothing is merged by itself: the user sees
+    // what each handed in, and says when.
     let side = page.getByRole('navigation', { name: 'Session views' })
+    await side.getByRole('button', { name: 'Questions', exact: true }).click()
+    const round = page.getByRole('region', { name: 'Round 1 of questions' })
+    const handedIn = round
+      .getByRole('list', { name: 'What each agent handed in' })
+      .getByRole('listitem')
+    await expect(handedIn.filter({ hasText: '2 questions' })).toHaveCount(2)
+    await expect(side.getByRole('button', { name: 'Secretary', exact: true })).toHaveCount(0)
+    await round.getByRole('button', { name: 'Merge questions' }).click()
+
+    // Then the secretary comes into sight and does its work.
     await side.getByRole('button', { name: 'Secretary', exact: true }).click()
     const log = page.getByRole('log', { name: 'Activity of Secretary' })
     await expect(log.getByText('Done.')).toBeVisible()
@@ -100,30 +111,64 @@ test('the agents ask, the secretary merges, the user answers, and the agents rea
     await expect(first.getByRole('list', { name: 'Suggested answers' })).toHaveCount(0)
     await panel.getByRole('button', { name: 'No.', exact: true }).click()
     await expect(panel.getByRole('textbox', { name: /Is it sold abroad\?/ })).toHaveValue('No.')
+    // Then the user empties it and leaves what has no answer to the secretary, with one click.
+    await panel.getByRole('textbox', { name: /Is it sold abroad\?/ }).fill('')
+    await panel.getByRole('button', { name: 'Let the secretary decide the 1 unanswered' }).click()
+    await expect(panel.getByRole('textbox', { name: /Is it sold abroad\?/ })).toHaveValue(
+      'Decided 2.'
+    )
+    await expect(panel.getByText('Decided by the secretary')).toBeVisible()
+    await expect(panel.getByText('Why: It is simple.')).toBeVisible()
+    await expect(panel.getByRole('textbox', { name: /Who buys the tea\?/ })).toHaveValue(
+      'Tea lovers.'
+    )
     await panel.getByRole('button', { name: 'Send answers' }).click()
 
-    // Every agent is told, reads the whiteboard with its tool, and has nothing left to ask.
-    await expect(side.getByRole('button', { name: 'Questions', exact: true })).toHaveCount(0)
-    for (const name of ['Antigravity 1', 'Antigravity 2']) {
-      await side.getByRole('button', { name, exact: true }).click()
-      await expect(
-        page.getByRole('log', { name: `Activity of ${name}` }).getByText('No questions.')
-      ).toBeVisible()
-    }
-    const read = (await agy.asked()).filter((line) => line.startsWith('whiteboard '))
+    // Every agent is told, reads the whiteboard with its tool, and says with a tool
+    // that it has nothing left to ask.
+    // No agent has a question left: the questions are over.
+    await expect(page.getByRole('region', { name: 'Questions closed' })).toContainText(
+      'No agent has a question left after round 1.'
+    )
+    const notes = await agy.asked()
+    expect(notes.filter((line) => line.startsWith('ask '))).toEqual(['ask taken', 'ask taken'])
+    // Before it read the whiteboard, an agent hands nothing in.
+    expect(notes.filter((line) => line.startsWith('none ')).sort()).toEqual([
+      'none refused',
+      'none refused',
+      'none taken',
+      'none taken'
+    ])
+    const read = notes.filter((line) => line.startsWith('whiteboard '))
     expect(read).toEqual([
       'whiteboard Answer: Tea lovers.',
-      'whiteboard Answer: No.',
+      'whiteboard Answer (decided by the secretary, at the request of the user): Decided 2.',
       'whiteboard Answer: Tea lovers.',
-      'whiteboard Answer: No.'
+      'whiteboard Answer (decided by the secretary, at the request of the user): Decided 2.'
     ])
     // The user reads the same on the whiteboard of the window.
     await side.getByRole('button', { name: 'Whiteboard', exact: true }).click()
     const answers = page.getByRole('list', { name: 'Answers of round 1' }).getByRole('listitem')
     await expect(answers.filter({ hasText: 'Who buys the tea?' })).toContainText('Tea lovers.')
-    await expect(answers.filter({ hasText: 'Is it sold abroad?' })).toContainText('No.')
-    // The rounds are over: nothing more waits for the user.
-    await expect(side.getByRole('button', { name: 'Questions', exact: true })).toHaveCount(0)
+    await expect(answers.filter({ hasText: 'Is it sold abroad?' })).toContainText('Decided 2.')
+
+    // The user changes an answer on the whiteboard: it keeps what the answer was, and
+    // every agent reads the whiteboard again.
+    await page.getByRole('button', { name: 'Change the answer of question 1 of round 1' }).click()
+    await page.getByRole('textbox', { name: 'New answer' }).fill('Shops and cafés.')
+    await page.getByRole('button', { name: 'Save and tell the agents' }).click()
+    const changed = answers.filter({ hasText: 'Who buys the tea?' })
+    await expect(changed).toContainText('Shops and cafés.')
+    await expect(changed).toContainText('Before: Tea lovers.')
+    await expect(changed).toContainText('Changed by you')
+    await expect
+      .poll(async () => (await agy.asked()).filter((line) => line.startsWith('reread ')))
+      .toEqual([
+        'reread Answer (changed by the user): Shops and cafés.',
+        'reread Before: Tea lovers.',
+        'reread Answer (changed by the user): Shops and cafés.',
+        'reread Before: Tea lovers.'
+      ])
 
     // The whiteboard is kept with the session: it is there after the app starts again.
     await app.close()
@@ -138,8 +183,10 @@ test('the agents ask, the secretary merges, the user answers, and the agents rea
     const keptAnswers = again
       .getByRole('list', { name: 'Answers of round 1' })
       .getByRole('listitem')
-    await expect(keptAnswers.filter({ hasText: 'Who buys the tea?' })).toContainText('Tea lovers.')
-    await expect(keptAnswers.filter({ hasText: 'Is it sold abroad?' })).toContainText('No.')
+    await expect(keptAnswers.filter({ hasText: 'Who buys the tea?' })).toContainText(
+      'Shops and cafés.'
+    )
+    await expect(keptAnswers.filter({ hasText: 'Is it sold abroad?' })).toContainText('Decided 2.')
   } finally {
     await app.close().catch(() => undefined)
     await home.remove()

@@ -1,4 +1,4 @@
-/** One question an agent asked the user, as the app read it from the agent's reply. */
+/** One question an agent asked the user, as it handed it in. */
 export interface AskedQuestion {
   /** Names it among all the questions of the round: the agent, then its number, "Planner#2". */
   id: string
@@ -7,44 +7,9 @@ export interface AskedQuestion {
   text: string
 }
 
-/** The line the brief tells an agent to put above its questions. */
-const QUESTIONS_HEADER = 'questions for the user'
-
-/** A line without the marks an agent may put around a header: "**Questions for the user:**". */
-const headerOf = (line: string): string =>
-  line
-    .trim()
-    .replace(/^[#>*_\s]+/, '')
-    .replace(/[*_:\s]+$/, '')
-    .toLowerCase()
-
-/** The text of a numbered item, "1. …" or "1) …"; undefined for any other line. */
-const numberedItem = (line: string): string | undefined =>
-  /^\s*\d+[.)]\s+(.*\S)\s*$/.exec(line)?.[1]
-
-/**
- * The questions in what an agent wrote, in its order. They are the numbered
- * items under the line "Questions for the user:", up to the next line that is
- * neither an item nor empty, such as "Constraints from the user:". An agent
- * that wrote "No questions.", or no such line, asked nothing.
- */
-export function readAgentQuestions(agent: string, reply: string): AskedQuestion[] {
-  const lines = reply.split('\n')
-  const header = lines.findIndex((line) => headerOf(line) === QUESTIONS_HEADER)
-  if (header < 0) return []
-  const questions: AskedQuestion[] = []
-  for (const line of lines.slice(header + 1)) {
-    if (line.trim() === '') continue
-    const text = numberedItem(line)
-    if (text === undefined) break
-    questions.push({ id: `${agent}#${questions.length + 1}`, agent, text })
-  }
-  return questions
-}
-
-/** The questions of every agent, in the order of the agents. */
-export function readEveryAgentQuestions(replies: ReadonlyMap<string, string>): AskedQuestion[] {
-  return [...replies].flatMap(([agent, reply]) => readAgentQuestions(agent, reply))
+/** The questions an agent handed in, each with its id, in its order. */
+export function numberQuestions(agent: string, questions: string[]): AskedQuestion[] {
+  return questions.map((text, index) => ({ id: `${agent}#${index + 1}`, agent, text }))
 }
 
 /** One question for the user, after the questions that ask the same were merged. */

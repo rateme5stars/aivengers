@@ -5,12 +5,12 @@ import { join } from 'path'
 import {
   API_METHODS,
   channelOf,
-  QUESTIONS_CHANNEL,
+  QNA_CHANNEL,
   SNAPSHOT_CHANNEL,
   type AgentView,
   type AnsweredQuestion,
   type Api,
-  type QuestionsForUser,
+  type QnaState,
   type Session,
   type SessionSnapshot,
   type StartRequest
@@ -37,10 +37,18 @@ function publishSnapshot(snapshot: SessionSnapshot): void {
   }
 }
 
-/** Tells the window which questions of a session wait for the user; null when none do. */
-function publishQuestions(session: string, questions: QuestionsForUser | null): void {
+/** The state as it is kept: the secretary does not go on with its work after a restart. */
+function withoutSecretaryAtWork(state: QnaState): QnaState {
+  if (state.list === undefined) return { ...state, merging: false }
+  const list = { ...state.list }
+  delete list.deciding
+  return { ...state, merging: false, list }
+}
+
+/** Tells the window where the questions of the agents are in a session. */
+function publishQna(session: string, state: QnaState): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send(QUESTIONS_CHANNEL, session, questions)
+    window.webContents.send(QNA_CHANNEL, session, state)
   }
 }
 
@@ -138,7 +146,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     session: Session,
     kept?: Record<string, AgentView>,
     keptRounds?: AnsweredQuestion[][],
-    keptQuestions?: QuestionsForUser
+    keptQna?: QnaState
   ): Running {
     for (const [id, live] of [...lives]) {
       if (id === session.id || live.session.project.path === session.project.path) end(id)
@@ -146,12 +154,11 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     // The whiteboard and the questions that wait are kept with the session: what the user
     // answered, and what the user wrote and did not send, are there after a restart.
     const keep = (snapshot: SessionSnapshot): void => {
-      const waitingQuestions = mode.questionsForUser()
       store.saveSession({
         session,
         agents: snapshot.agents,
         answeredRounds: whiteboard.readAnsweredRounds(),
-        ...(waitingQuestions === undefined ? {} : { waitingQuestions }),
+        qna: withoutSecretaryAtWork(mode.qnaState()),
         updatedAt: new Date().toISOString()
       })
     }
@@ -162,13 +169,10 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     const mode: GreenfieldDiscuss = new GreenfieldDiscuss({
       agents: session.agents.map((agent) => agent.name),
       whiteboard,
+      sharedFiles: briefOf(session).sharedFiles ?? [],
+      ...(session.limits === undefined ? {} : { limits: session.limits }),
       ...(session.secretary === undefined ? {} : { secretary: session.secretary.name }),
-      ...(keptQuestions === undefined ? {} : { keptQuestions }),
-      onQuestionsChange: (questions) => {
-        publishQuestions(session.id, questions ?? null)
-        keep(run.snapshot())
-      },
-      onDraftChange: () => keep(run.snapshot())
+      ...(keptQna === undefined ? {} : { kept: keptQna })
     })
     const run: LiveSession = new LiveSession(
       session,
@@ -186,7 +190,17 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       ),
       kept
     )
-    const live: Running = { session, mode, whiteboard, run, lead: new Orchestrator(run, mode) }
+    const live: Running = {
+      session,
+      mode,
+      whiteboard,
+      run,
+      lead: new Orchestrator(run, mode, () => {
+        // What an agent handed in, a list that waits, what the user wrote: shown and kept.
+        publishQna(session.id, mode.qnaState())
+        keep(run.snapshot())
+      })
+    }
     lives.set(session.id, live)
     keep(run.snapshot())
     return live
@@ -328,10 +342,15 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       running(session).run.answerPermission(agent, id, allow),
     sessionSnapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
     sessionWhiteboard: async (session) => lives.get(session)?.whiteboard.readAsView() ?? null,
-    sessionQuestions: async (session) => lives.get(session)?.mode.questionsForUser() ?? null,
+    sessionQna: async (session) => lives.get(session)?.mode.qnaState() ?? null,
+    mergeQuestions: async (session) => running(session).lead.sendMergeRequest(),
+    decideQuestions: async (session, questions, answers) =>
+      running(session).lead.sendDecideRequest(questions, answers),
     keepDraftAnswers: async (session, answers) =>
       lives.get(session)?.mode.keepDraftAnswers(answers),
     answerQuestions: async (session, answers) => running(session).lead.sendUserAnswers(answers),
+    changeAnswer: async (session, round, question, answer) =>
+      running(session).lead.sendAnswerChange(round, question, answer),
     closeSession: async (session) => end(session),
     listSessions: (project) => store.listSessions(project),
     async openSession(id) {
@@ -343,7 +362,23 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         () => false
       )
       if (!there) throw new Error(`The folder of the project is not there: ${folder}`)
-      begin(saved.session, saved.agents, saved.answeredRounds, saved.waitingQuestions)
+      const old = saved.waitingQuestions
+      const keptQna: QnaState | undefined =
+        saved.qna ??
+        (old === undefined
+          ? undefined
+          : {
+              round: old.round,
+              signals: {},
+              readBy: [],
+              merging: false,
+              list: {
+                questions: old.questions,
+                ...(old.problem === undefined ? {} : { problem: old.problem }),
+                ...(old.draftAnswers === undefined ? {} : { draftAnswers: old.draftAnswers })
+              }
+            })
+      begin(saved.session, saved.agents, saved.answeredRounds, keptQna)
       return saved.session
     },
     async renameSession(id, title) {

@@ -1,13 +1,26 @@
 import type { AgentBrief, SessionBrief } from '../mode'
+import type { QuestionLimits } from '../../../shared/api'
+import {
+  askToolLine,
+  LANGUAGE_RULE,
+  questionLimitLines,
+  roundLimitLines,
+  type QnaToolNames
+} from './answers-brief'
 
 /**
  * What an agent is told first in Greenfield Discuss, around the goal: who it
  * is, who the others are, and the rules of the first phase, where it asks
  * the user what blocks it about the product, and notes the technology the
- * user already decided without discussing it. The files and the context the
- * user gave come after it.
+ * user already decided without discussing it. It hands its questions in with
+ * a tool of the app. The files and the context the user gave come after it.
  */
-export function greenfieldDiscussIntroduction(agent: AgentBrief, brief: SessionBrief): string {
+export function greenfieldDiscussIntroduction(
+  agent: AgentBrief,
+  brief: SessionBrief,
+  tools: QnaToolNames,
+  limits: QuestionLimits = {}
+): string {
   const others = brief.agents
     .filter((one) => one.name !== agent.name)
     .map((one) => `${one.name} (${one.cli})`)
@@ -25,18 +38,21 @@ export function greenfieldDiscussIntroduction(agent: AgentBrief, brief: SessionB
     '- If the goal names technology (languages, frameworks, databases, services, hosting), it is a constraint the user has already decided. Do not question it, do not ask about it, and do not add to it. You may ask a product question that follows from it.',
     '- Do not propose a plan or solutions yet, and do not address other agents.',
     '- Ask anything you are unsure about, within the focus above. Do not assume an answer and do not fill a gap yourself: where you would have to guess, ask.',
-    '- Do not write assumptions now. An assumption is noted only later, when the user answers one of your questions by telling you to decide yourself.',
+    ...questionLimitLines(limits),
+    ...roundLimitLines(1, limits),
     '- Ask what you need even if another agent might ask the same: questions that are alike are merged before the user sees them.',
-    '- Use plain business/product language (no technical jargon). Keep each item to a single, concise question on one line (no compound questions, no sub-bullets, no multi-line items).',
+    '- Use plain business/product language (no technical jargon). Keep each question single and concise, on one line (no compound questions, no sub-bullets).',
+    LANGUAGE_RULE,
     "- The user's answers come back to you in a later message. Do not guess them.",
     '',
-    'Output format (no commentary before or after, no markdown formatting on the headers):',
-    '- If you have questions, start with the exact line:',
-    'Questions for the user:',
-    'followed by a numbered list (1., 2., ...), one question per line.',
-    '- If you have nothing to ask, start with the exact line:',
-    'No questions.',
-    '- Then, only if the goal names technology, add the exact line:',
+    `How to answer. The \`${tools.server}\` server of the app gives you two tools; end your turn with exactly one of them:`,
+    askToolLine(tools, limits),
+    `- \`${tools.none}\`, if you have nothing to ask.`,
+    'What you write in your reply is not read as a question: only the call counts. Without one of the two calls, the app takes it that you did not answer.',
+    '',
+    'After the call, write a short reply:',
+    '- one line saying what you did;',
+    '- then, only if the goal names technology, the exact line',
     'Constraints from the user:',
     "followed by a numbered list, one constraint per line, in the user's own words.",
     '',
