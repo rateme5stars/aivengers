@@ -107,3 +107,8 @@ export function closingBrief(round: number, tools: QnaToolNames): string {
     'Reply with one short line saying that you have read the answers.'
   ].join('\n')
 }
+
+/** For an agent that ended its turn after the last round without reading the answers. */
+export function closingReminder(round: number, tools: QnaToolNames): string {
+  return `You ended your turn without reading the answers of round ${round}, the last round. Call \`${tools.read}\` on the \`${tools.server}\` server now, then reply with one short line.`
+}

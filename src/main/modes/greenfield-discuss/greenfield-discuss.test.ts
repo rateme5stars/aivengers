@@ -715,6 +715,27 @@ describe('GreenfieldDiscuss: the limits on the questions', () => {
     expect(discuss.qnaState().closed).toBe('rounds')
   })
 
+  it('expects each agent to read the answers of the last round, and reminds the one that did not', () => {
+    const discuss = limited({ maxRounds: 1 })
+    discuss.messagesAtStart(BRIEF)
+    callTool(discuss, 'Planner', 'ask_questions', { questions: ['Who buys the tea?'] })
+    discuss.messagesAfterMergeRequest()
+    const [closing] = discuss.messagesAfterUserAnswers(['Tea lovers.'])
+
+    expect(closing.expects?.hasAgentAnswered()).toBe(false)
+    expect(closing.expects?.reminder).toBe(
+      'You ended your turn without reading the answers of round 1, the last round. Call `read_whiteboard` on the `aivengers` server now, then reply with one short line.'
+    )
+
+    // The call counts at once for the reminder, and for the user once the turn is over.
+    callToolInTurn(discuss, closing.agent, 'read_whiteboard')
+    expect(closing.expects?.hasAgentAnswered()).toBe(true)
+    expect(discuss.qnaState().readBy).toEqual([])
+    discuss.messagesAfterAgentTurn(closing.agent, { outcome: 'done' })
+    expect(discuss.qnaState().readBy).toEqual([closing.agent])
+    expect(closing.expects?.hasAgentAnswered()).toBe(true)
+  })
+
   it('takes nothing from an agent once the questions are closed, but lets it read the answers', () => {
     const discuss = limited({ maxRounds: 1 })
     const [first] = discuss.messagesAtStart(BRIEF)
@@ -834,22 +855,6 @@ describe('GreenfieldDiscuss: what each message expects', () => {
       decisions: [{ question: 1, decision: 'Tea lovers.', reason: 'R.' }]
     })
     expect(decide.expects!.hasAgentAnswered()).toBe(true)
-  })
-
-  it('expects nothing of the message that closes the questions', () => {
-    board = new Whiteboard(BRIEF.goal)
-    const discuss = new GreenfieldDiscuss({
-      agents: BRIEF.agents.map((agent) => agent.name),
-      whiteboard: board,
-      limits: { maxRounds: 1 }
-    })
-    discuss.messagesAtStart(BRIEF)
-    callTool(discuss, 'Planner', 'ask_questions', { questions: ['Who buys the tea?'] })
-    discuss.messagesAfterMergeRequest()
-
-    const closing = discuss.messagesAfterUserAnswers(['Tea lovers.'])
-
-    expect(closing.every((message) => message.expects === undefined)).toBe(true)
   })
 })
 

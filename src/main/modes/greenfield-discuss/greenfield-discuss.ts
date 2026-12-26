@@ -15,7 +15,7 @@ import { firstMessage } from '../../session/uploads'
 import type { AgentTool, ToolAnswer } from '../../tools/server'
 import { READ_WHITEBOARD_TOOL, whiteboardTool, type Whiteboard } from '../../whiteboard/whiteboard'
 import type { AgentExpectation, AgentMessage, Mode, SessionBrief } from '../mode'
-import { answersBrief, closingBrief, type QnaToolNames } from './answers-brief'
+import { answersBrief, closingBrief, closingReminder, type QnaToolNames } from './answers-brief'
 import { greenfieldDiscussIntroduction } from './brief'
 import {
   changeBrief,
@@ -615,11 +615,16 @@ export class GreenfieldDiscuss implements Mode {
     const text = this.isClosed()
       ? closingBrief(round, this.toolNames())
       : answersBrief(round, this.toolNames(), this.limits)
-    // After the last round nothing is owed: the agents only read.
+    // After the last round the agents owe no question: they owe reading the answers.
     return this.agents.map((agent) => ({
       agent,
       text,
-      ...(this.isClosed() ? {} : { expects: this.expectQuestions(agent) })
+      expects: this.isClosed()
+        ? {
+            hasAgentAnswered: () => this.readBy.has(agent) || this.hasHeld(agent, 'read'),
+            reminder: closingReminder(round, this.toolNames())
+          }
+        : this.expectQuestions(agent)
     }))
   }
 
