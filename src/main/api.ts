@@ -282,7 +282,14 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       return { session }
     },
     stopAgent: (session, agent) => running(session).lead.stopAgentTurn(agent),
-    configureAgent: (session, agent, change) => running(session).run.configureAgent(agent, change),
+    async configureAgent(session, agent, change) {
+      const live = running(session)
+      // A turn runs with what it started with: the window locks the fields meanwhile.
+      if (live.lead.listAgentsInTurn().includes(agent)) {
+        throw new Error(`${agent} is in a turn: change its settings once it has ended.`)
+      }
+      await live.run.configureAgent(agent, change)
+    },
     answerPermission: async (session, agent, id, allow) =>
       running(session).run.answerPermission(agent, id, allow),
     sessionSnapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,

@@ -37,13 +37,15 @@ function SessionId({ brand, id }: { brand: string; id: string }): React.JSX.Elem
 
 /**
  * The bar above an agent's chat: its model, effort and mode, which the user
- * can change while it runs, and the id of its conversation.
+ * can change between two turns, and the id of its conversation. While the
+ * agent is in a turn they cannot be changed: a turn runs with what it started with.
  */
 export function AgentBar({
   brand,
   catalog,
   setting,
   sessionId,
+  working = false,
   onChange
 }: {
   brand: string
@@ -51,11 +53,19 @@ export function AgentBar({
   setting: AgentChange
   /** Undefined until the CLI tells it. */
   sessionId?: string
+  /** Whether the agent is in a turn. */
+  working?: boolean
   onChange: (change: AgentChange) => void
 }): React.JSX.Element {
   return (
     <div className="flex items-center gap-3 border-b bg-muted/60 px-4 py-2">
-      <AgentFields inline catalog={catalog} value={setting} onChange={onChange} />
+      <AgentFields
+        inline
+        disabled={working}
+        catalog={catalog}
+        value={setting}
+        onChange={onChange}
+      />
       {sessionId !== undefined && <SessionId brand={brand} id={sessionId} />}
     </div>
   )

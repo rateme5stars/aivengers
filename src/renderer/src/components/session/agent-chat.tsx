@@ -188,6 +188,7 @@ export function AgentChat({
           catalog={catalog}
           setting={view.setting}
           sessionId={view.sessionId}
+          working={view.status === 'working'}
           onChange={onConfigure}
         />
       )}
