@@ -26,6 +26,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -35,6 +36,10 @@ import { cn } from '@/lib/utils'
 
 /** How many names of what a folder holds the question shows before it counts the rest. */
 const NAMED = 5
+
+/** The limits a new session starts with: questions of an agent in a round, and rounds. */
+const DEFAULT_MAX_QUESTIONS = '5'
+const DEFAULT_MAX_ROUNDS = '3'
 
 /** The first step of a setup: how the new session works, one card for each way. */
 function ModeChoice({
@@ -113,8 +118,10 @@ export function ProjectScreen({
   /** The secretary of the session to start; null when the user chose none. */
   const [secretary, setSecretary] = useState<FormSecretary | null>(null)
   /** The limits on the questions, as typed: empty is no limit. */
-  const [maxQuestions, setMaxQuestions] = useState('')
-  const [maxRounds, setMaxRounds] = useState('')
+  const [maxQuestions, setMaxQuestions] = useState(DEFAULT_MAX_QUESTIONS)
+  const [maxRounds, setMaxRounds] = useState(DEFAULT_MAX_ROUNDS)
+  /** Whether the agents ask without any limit: the two fields then count for nothing. */
+  const [askFreely, setAskFreely] = useState(false)
   /** While the main process checks a start. */
   const [busy, setBusy] = useState(false)
   /** Why the last start, opening or deletion failed, and which it was; null when none did. */
@@ -221,7 +228,7 @@ export function ProjectScreen({
           ...(files.length === 0 ? {} : { files })
         })),
         secretary: { brand: secretary.brand, ...secretary.choice },
-        ...(maxQuestions === '' && maxRounds === ''
+        ...(askFreely || (maxQuestions === '' && maxRounds === '')
           ? {}
           : {
               limits: {
@@ -373,11 +380,21 @@ export function ProjectScreen({
           <CardHeader>
             <CardTitle>Questions</CardTitle>
             <CardDescription>
-              The agents ask you what only you can say, round after round. Leave a field empty to
-              let them ask freely.
+              The agents ask you what only you can say, round after round.
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
+            <div className="flex items-center gap-2 sm:col-span-2">
+              <Checkbox
+                id={`${id}-ask-freely`}
+                checked={askFreely}
+                onCheckedChange={(checked) => setAskFreely(checked === true)}
+              />
+              <Label htmlFor={`${id}-ask-freely`}>Feel free to ask</Label>
+              <span className="text-sm text-muted-foreground">
+                No limit on the questions or on the rounds.
+              </span>
+            </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor={`${id}-max-questions`}>Questions per agent in a round, at most</Label>
               <Input
@@ -387,7 +404,8 @@ export function ProjectScreen({
                 min={1}
                 step={1}
                 placeholder="No limit"
-                value={maxQuestions}
+                disabled={askFreely}
+                value={askFreely ? '' : maxQuestions}
                 onChange={(event) => setMaxQuestions(event.target.value)}
               />
             </div>
@@ -400,7 +418,8 @@ export function ProjectScreen({
                 min={1}
                 step={1}
                 placeholder="No limit"
-                value={maxRounds}
+                disabled={askFreely}
+                value={askFreely ? '' : maxRounds}
                 onChange={(event) => setMaxRounds(event.target.value)}
               />
             </div>

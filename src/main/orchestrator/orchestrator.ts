@@ -1,3 +1,4 @@
+import type { AnswerChange } from '../../shared/api'
 import type { AgentExpectation, AgentMessage, Mode, SessionBrief } from '../modes/mode'
 import type { LiveSession, TurnEnd } from '../session/live'
 
@@ -92,14 +93,29 @@ export class Orchestrator {
   }
 
   /**
-   * The user changed an answer that is on the whiteboard: the mode says what
-   * to send now. Throws when an agent is in a turn: it could not be told.
+   * The user hands in changes to the whiteboard: the mode says what to send
+   * now. Throws when an agent is in a turn: it could not be told.
    */
-  sendAnswerChange(round: number, question: number, answer: string): void {
+  sendChangeRequest(changes: AnswerChange[]): void {
+    this.refuseChangeDuringTurn()
+    this.sendMessages(this.mode.messagesAfterChangeRequest(changes))
+  }
+
+  /** The user has the changes that wait written as they are: the mode says what to send now. */
+  sendSaveRequest(): void {
+    this.refuseChangeDuringTurn()
+    this.sendMessages(this.mode.messagesAfterSaveRequest())
+  }
+
+  /** The user drops the changes that wait. */
+  dropAnswerChanges(): void {
+    this.mode.dropAnswerChanges()
+  }
+
+  private refuseChangeDuringTurn(): void {
     if (this.isAnyAgentInTurn()) {
-      throw new Error('Wait until every agent has ended its turn, then change the answer.')
+      throw new Error('Wait until every agent has ended its turn, then change the answers.')
     }
-    this.sendMessages(this.mode.messagesAfterAnswerChange(round, question, answer))
   }
 
   /** Stops the turn an agent is in. */

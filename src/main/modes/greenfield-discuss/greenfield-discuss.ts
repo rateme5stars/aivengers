@@ -1,5 +1,8 @@
 import type {
   AgentSignal,
+  AnswerChange,
+  AnswerConflict,
+  AnswerReview,
   QnaState,
   QuestionLimits,
   QuestionsList,
@@ -14,7 +17,15 @@ import { READ_WHITEBOARD_TOOL, whiteboardTool, type Whiteboard } from '../../whi
 import type { AgentExpectation, AgentMessage, Mode, SessionBrief } from '../mode'
 import { answersBrief, closingBrief, type QnaToolNames } from './answers-brief'
 import { greenfieldDiscussIntroduction } from './brief'
-import { changeBrief, changeReminder } from './change-brief'
+import {
+  changeBrief,
+  changeReminder,
+  NO_CONFLICTS_TOOL,
+  RAISE_CONFLICTS_TOOL,
+  reviewBrief,
+  reviewReminder,
+  type ChangedAnswer
+} from './change-brief'
 import { decideBrief, SUBMIT_DECISIONS_TOOL } from './decide-brief'
 import {
   checkMergedQuestions,
@@ -49,6 +60,9 @@ export interface GreenfieldDiscussSetting {
   kept?: QnaState
 }
 
+/** The kinds of things an agent hands in with a tool; one of each is held for a turn. */
+type HeldKind = 'read' | 'signal' | 'merge' | 'decide' | 'review'
+
 /**
  * Greenfield Discuss: in a project that starts from an empty folder, the
  * agents talk a goal over, and the session ends with a plan.
@@ -80,6 +94,10 @@ export interface GreenfieldDiscussSetting {
  *
  * Each message that asks for a call says so to the orchestrator: an agent
  * whose turn ends without the call is reminded once.
+ *
+ * What an agent hands in with a tool is checked at once, and answered with
+ * taken or refused. It counts only when the turn of the agent is over:
+ * until then nothing shows, and nothing can be done with it.
  */
 export class GreenfieldDiscuss implements Mode {
   /** The agents read the project and change none of its files. */
@@ -93,6 +111,19 @@ export class GreenfieldDiscuss implements Mode {
   private readonly readBy = new Set<string>()
   /** The agents that read the whiteboard since the user last changed an answer on it. */
   private rereadBy = new Set<string>()
+  /**
+   * What each agent handed in with a tool during the turn it is in, by kind.
+   * Nothing an agent does counts before its turn is over: until then the user
+   * could not send it anything. A later call of the same kind takes the place
+   * of the earlier one.
+   */
+  private held = new Map<string, Map<HeldKind, () => void>>()
+  /**
+   * The changes of the user to the whiteboard that are not written yet.
+   * `cleared` is set when the secretary said they conflict with nothing:
+   * they are written when its turn ends.
+   */
+  private review: (AnswerReview & { cleared?: true; again?: true }) | undefined
   /** Whether the secretary merges now. */
   private merging = false
   /** The questions the secretary was last given, each with its id. */
@@ -128,6 +159,9 @@ export class GreenfieldDiscuss implements Mode {
     if (kept !== undefined && kept.round === this.round) {
       for (const [agent, signal] of Object.entries(kept.signals)) this.signals.set(agent, signal)
       for (const agent of kept.readBy) this.readBy.add(agent)
+      if (kept.review !== undefined) {
+        this.review = { ...kept.review, changes: kept.review.changes.map((one) => ({ ...one })) }
+      }
       if (kept.list !== undefined) {
         this.list = {
           // The ids they stood for are not needed any more: who asked is known.
@@ -176,6 +210,17 @@ export class GreenfieldDiscuss implements Mode {
               ? {}
               : { decideProblem: this.list.decideProblem })
           }
+    const review: AnswerReview | undefined =
+      this.review === undefined
+        ? undefined
+        : {
+            changes: this.review.changes.map((one) => ({ ...one })),
+            reviewing: this.review.reviewing,
+            ...(this.review.conflicts === undefined
+              ? {}
+              : { conflicts: this.review.conflicts.map((one) => ({ ...one })) }),
+            ...(this.review.problem === undefined ? {} : { problem: this.review.problem })
+          }
     return {
       round: this.round,
       // In the order of the session.
@@ -192,6 +237,7 @@ export class GreenfieldDiscuss implements Mode {
         : this.agents.every((agent) => this.signals.get(agent)?.kind === 'none')
           ? { closed: 'no-questions' as const }
           : {}),
+      ...(review === undefined ? {} : { review }),
       ...(list === undefined ? {} : { list })
     }
   }
@@ -201,17 +247,30 @@ export class GreenfieldDiscuss implements Mode {
    * or says it has none; the secretary hands the merged questions in.
    */
   toolsFor(agent: string): AgentTool[] {
-    if (agent === this.secretary) return [this.submitQuestionsTool(), this.submitDecisionsTool()]
+    // Everyone reads the whiteboard, the secretary too: what it decides follows it.
     const board = whiteboardTool(this.whiteboard)
+    if (agent === this.secretary) {
+      return [
+        {
+          ...board,
+          call: (input) => {
+            this.rereadBy.add(agent)
+            return board.call(input)
+          }
+        },
+        this.submitQuestionsTool(),
+        this.submitDecisionsTool(),
+        this.raiseConflictsTool(),
+        this.noConflictsTool()
+      ]
+    }
     return [
       {
         ...board,
         call: (input) => {
           this.rereadBy.add(agent)
-          if (!this.readBy.has(agent)) {
-            this.readBy.add(agent)
-            this.tellChange()
-          }
+          // Who read the answers of the round is told of the agents that discuss only.
+          this.holdUntilTurnEnd(agent, 'read', () => this.readBy.add(agent))
           return board.call(input)
         }
       },
@@ -261,7 +320,23 @@ export class GreenfieldDiscuss implements Mode {
 
   /** The secretary that ends its turn without handing the list in leaves the questions unmerged. */
   messagesAfterAgentTurn(agent: string, end: TurnEnd): AgentMessage[] {
+    // Its turn is over, however it ended: what it handed in counts now.
+    if (this.applyHeld(agent)) this.tellChange()
     if (agent !== this.secretary) return []
+    if (this.review?.reviewing) {
+      this.review.reviewing = false
+      if (this.review.cleared) return this.writeChanges()
+      if (this.review.conflicts === undefined) {
+        this.review.problem =
+          end.outcome === 'failed'
+            ? `The secretary could not check the changes: ${end.error}`
+            : end.outcome === 'stopped'
+              ? 'The secretary was stopped before it checked the changes.'
+              : 'The secretary ended its turn without saying whether the changes conflict.'
+      }
+      this.tellChange()
+      return []
+    }
     if (this.list?.deciding !== undefined) {
       delete this.list.deciding
       this.list.decideProblem =
@@ -299,6 +374,9 @@ export class GreenfieldDiscuss implements Mode {
     if (this.list?.deciding !== undefined) {
       throw new Error('The secretary is deciding questions now.')
     }
+    if (this.review !== undefined) {
+      throw new Error('Changes to the whiteboard wait: save or drop them first.')
+    }
     const asked = this.agents.flatMap((agent) => {
       const signal = this.signals.get(agent)
       return signal?.kind === 'asked' ? numberQuestions(agent, signal.questions) : []
@@ -317,7 +395,7 @@ export class GreenfieldDiscuss implements Mode {
         agent: this.secretary,
         text: secretaryBrief(asked, this.whiteboard.readGoal(), RULES_TOOL.server),
         expects: {
-          hasAgentAnswered: () => !this.merging,
+          hasAgentAnswered: () => !this.merging || this.hasHeld(this.secretary!, 'merge'),
           reminder: mergeReminder(RULES_TOOL.server)
         }
       }
@@ -377,7 +455,8 @@ export class GreenfieldDiscuss implements Mode {
           RULES_TOOL.server
         ),
         expects: {
-          hasAgentAnswered: () => this.list?.deciding === undefined,
+          hasAgentAnswered: () =>
+            this.list?.deciding === undefined || this.hasHeld(this.secretary!, 'decide'),
           reminder: decideReminder(RULES_TOOL.server)
         }
       }
@@ -385,25 +464,97 @@ export class GreenfieldDiscuss implements Mode {
   }
 
   /**
-   * The user changed an answer that is on the whiteboard: the whiteboard
-   * keeps what it was, and every agent is told to read it again. No round of
-   * questions opens.
+   * The user hands in changes to answers that are on the whiteboard. Nothing
+   * is written yet: the secretary checks them for conflicts first. They take
+   * the place of changes that waited. A session without a secretary writes
+   * them at once.
    */
-  messagesAfterAnswerChange(round: number, place: number, answer: string): AgentMessage[] {
-    const before = this.whiteboard.readAnsweredRounds()[round]?.[place]?.answer.trim() ?? ''
-    const changed = this.whiteboard.changeAnswer(round, place, answer)
-    // Each change is read anew: who read the one before has not read this one.
+  messagesAfterChangeRequest(changes: AnswerChange[]): AgentMessage[] {
+    if (this.list !== undefined || this.merging) {
+      throw new Error(
+        'Questions wait for your answers: send them first, then change the whiteboard.'
+      )
+    }
+    if (this.review?.reviewing) throw new Error('The secretary is checking the changes now.')
+    if (changes.length === 0) throw new Error('Nothing is changed.')
+    // Throws when a change cannot be written.
+    const after = this.whiteboard.previewChanges(changes)
+    const again = this.review !== undefined
+    const review: NonNullable<typeof this.review> = {
+      changes: changes.map((one) => ({ ...one, answer: one.answer.trim() })),
+      reviewing: true,
+      ...(again ? { again: true as const } : {})
+    }
+    this.review = review
+    if (this.secretary === undefined) {
+      review.reviewing = false
+      return this.writeChanges()
+    }
+    this.tellChange()
+    return [
+      {
+        agent: this.secretary,
+        text: reviewBrief(this.describeChanges(review.changes), after, again, RULES_TOOL.server),
+        expects: {
+          // It said what it found, or these changes are no longer the ones that wait.
+          hasAgentAnswered: () => this.review !== review || this.hasHeld(this.secretary!, 'review'),
+          reminder: reviewReminder(RULES_TOOL.server)
+        }
+      }
+    ]
+  }
+
+  /** The user has the changes that wait written as they are, whatever the secretary said. */
+  messagesAfterSaveRequest(): AgentMessage[] {
+    if (this.review === undefined) throw new Error('No change to the whiteboard waits.')
+    if (this.review.reviewing) throw new Error('The secretary is checking the changes now.')
+    return this.writeChanges()
+  }
+
+  /** The user drops the changes that wait: the whiteboard stays as it is. */
+  dropAnswerChanges(): void {
+    if (this.review === undefined) throw new Error('No change to the whiteboard waits.')
+    if (this.review.reviewing) throw new Error('The secretary is checking the changes now.')
+    this.review = undefined
+    this.tellChange()
+  }
+
+  /** The changes with the words of their questions, numbered as on the whiteboard. */
+  private describeChanges(changes: AnswerChange[]): ChangedAnswer[] {
+    const rounds = this.whiteboard.readAnsweredRounds()
+    return changes.map((change) => {
+      const one = rounds[change.round][change.question]
+      return {
+        round: change.round + 1,
+        number: change.question + 1,
+        question: one.question,
+        before: one.answer.trim(),
+        now: change.answer.trim()
+      }
+    })
+  }
+
+  /**
+   * Writes the changes that wait on the whiteboard, and tells every agent
+   * that discusses to read it again. No round of questions opens.
+   */
+  private writeChanges(): AgentMessage[] {
+    const changes = this.review!.changes
+    const described = this.describeChanges(changes)
+    for (const change of changes) {
+      this.whiteboard.changeAnswer(change.round, change.question, change.answer)
+    }
+    this.review = undefined
+    // Each set of changes is read anew: who read the one before has not read this one.
     const reread = new Set<string>()
     this.rereadBy = reread
-    const text = changeBrief(
-      { round: round + 1, question: changed.question, before, now: changed.answer },
-      this.toolNames()
-    )
+    this.tellChange()
+    const text = changeBrief(described, this.toolNames())
     return this.agents.map((agent) => ({
       agent,
       text,
       expects: {
-        // A later change asks anew, with its own message.
+        // Later changes ask anew, with their own message.
         hasAgentAnswered: () => this.rereadBy !== reread || reread.has(agent),
         reminder: changeReminder(this.toolNames())
       }
@@ -479,9 +630,31 @@ export class GreenfieldDiscuss implements Mode {
   private expectQuestions(agent: string): AgentExpectation {
     const round = this.round
     return {
-      hasAgentAnswered: () => this.round !== round || this.signals.has(agent),
+      hasAgentAnswered: () =>
+        this.round !== round || this.signals.has(agent) || this.hasHeld(agent, 'signal'),
       reminder: askReminder(round, this.toolNames())
     }
+  }
+
+  /** Keeps what an agent handed in until its turn is over; a later one of the kind replaces it. */
+  private holdUntilTurnEnd(agent: string, kind: HeldKind, apply: () => void): void {
+    const own = this.held.get(agent) ?? new Map<HeldKind, () => void>()
+    own.set(kind, apply)
+    this.held.set(agent, own)
+  }
+
+  /** Whether the agent handed in something of this kind in the turn it is in. */
+  private hasHeld(agent: string, kind: HeldKind): boolean {
+    return this.held.get(agent)?.has(kind) === true
+  }
+
+  /** Makes what the agent handed in count, in the order it came; says whether there was any. */
+  private applyHeld(agent: string): boolean {
+    const own = this.held.get(agent)
+    if (own === undefined) return false
+    this.held.delete(agent)
+    for (const apply of own.values()) apply()
+    return true
   }
 
   /** Whether the user answered the last round the session allows. */
@@ -506,7 +679,7 @@ export class GreenfieldDiscuss implements Mode {
         failed: true
       }
     }
-    if (this.round === 1 || this.readBy.has(agent)) return undefined
+    if (this.round === 1 || this.readBy.has(agent) || this.hasHeld(agent, 'read')) return undefined
     return {
       text: `Read the answers of the user first: call the \`${READ_WHITEBOARD_TOOL}\` tool, then call this one again.`,
       failed: true
@@ -539,9 +712,10 @@ export class GreenfieldDiscuss implements Mode {
         failed: true
       }
     }
-    const again = this.signals.has(agent)
-    this.signals.set(agent, { kind: 'asked', questions })
-    this.tellChange()
+    const again = this.signals.has(agent) || this.hasHeld(agent, 'signal')
+    this.holdUntilTurnEnd(agent, 'signal', () =>
+      this.signals.set(agent, { kind: 'asked', questions })
+    )
     const count = questions.length === 1 ? '1 question' : `${questions.length} questions`
     return {
       text: `Taken: ${count} for the user, in round ${this.round}.${again ? ' They take the place of what you handed in before in this round.' : ''} The answers come in a later message.`
@@ -552,8 +726,7 @@ export class GreenfieldDiscuss implements Mode {
   private takeNoQuestions(agent: string): ToolAnswer {
     const refusal = this.refusalBeforeReading(agent)
     if (refusal !== undefined) return refusal
-    this.signals.set(agent, { kind: 'none' })
-    this.tellChange()
+    this.holdUntilTurnEnd(agent, 'signal', () => this.signals.set(agent, { kind: 'none' }))
     return { text: `Noted: you have no question in round ${this.round}.` }
   }
 
@@ -592,6 +765,138 @@ export class GreenfieldDiscuss implements Mode {
       },
       call: (input) => this.takeMergedQuestions(input)
     }
+  }
+
+  private raiseConflictsTool(): AgentTool {
+    return {
+      name: RAISE_CONFLICTS_TOOL,
+      title: 'Name the conflicts of the changes',
+      description:
+        'Names every answer that cannot hold beside another once the changes of the user are written, all at once. The call is refused, with what to fix, when an item names a question that is not on the whiteboard, names one twice, or has an empty field, and when the list is empty: without a conflict, call no_conflicts.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          conflicts: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                round: { type: 'integer', description: 'The round of the answer to change.' },
+                question: {
+                  type: 'integer',
+                  description: 'The number of its question in that round, as on the whiteboard.'
+                },
+                conflicts_with: {
+                  type: 'string',
+                  description:
+                    'The answer it conflicts with: its round, its question, and its words.'
+                },
+                reason: {
+                  type: 'string',
+                  description: 'Why both cannot hold, in one sentence, for the user.'
+                },
+                proposed_answer: {
+                  type: 'string',
+                  description: 'The new text you propose for the answer to change.'
+                }
+              },
+              required: ['round', 'question', 'conflicts_with', 'reason', 'proposed_answer']
+            }
+          }
+        },
+        required: ['conflicts']
+      },
+      call: (input) => this.takeConflicts(input)
+    }
+  }
+
+  private noConflictsTool(): AgentTool {
+    return {
+      name: NO_CONFLICTS_TOOL,
+      title: 'Say that the changes conflict with nothing',
+      description:
+        'Says that no answer conflicts with another once the changes of the user are written. The changes are then written, and the agents are told.',
+      inputSchema: { type: 'object', properties: {} },
+      call: () => {
+        if (!this.review?.reviewing) {
+          return { text: 'No change to the whiteboard is being checked now.', failed: true }
+        }
+        const review = this.review
+        this.holdUntilTurnEnd(this.secretary!, 'review', () => {
+          delete review.conflicts
+          review.cleared = true
+        })
+        return { text: 'Taken: the changes will be written.' }
+      }
+    }
+  }
+
+  /** Takes the conflicts the secretary names, or refuses them with what to fix. */
+  private takeConflicts(input: unknown): ToolAnswer {
+    if (!this.review?.reviewing) {
+      return { text: 'No change to the whiteboard is being checked now.', failed: true }
+    }
+    const given = (input as { conflicts?: unknown } | null)?.conflicts
+    if (!Array.isArray(given)) {
+      return { text: 'Give "conflicts": a list with one item for each conflict.', failed: true }
+    }
+    if (given.length === 0) {
+      return {
+        text: `The list is empty. If nothing conflicts, call \`${NO_CONFLICTS_TOOL}\` instead.`,
+        failed: true
+      }
+    }
+    const rounds = this.whiteboard.readAnsweredRounds()
+    const conflicts: AnswerConflict[] = []
+    const problems: string[] = []
+    const seen = new Set<string>()
+    given.forEach((item: unknown, index) => {
+      const one = (item ?? {}) as Record<string, unknown>
+      const where = `Item ${index + 1}`
+      const round = one['round']
+      const question = one['question']
+      if (
+        typeof round !== 'number' ||
+        typeof question !== 'number' ||
+        rounds[round - 1]?.[question - 1] === undefined
+      ) {
+        problems.push(`${where}: there is no round ${String(round)}, question ${String(question)}.`)
+        return
+      }
+      const key = `${round}:${question}`
+      if (seen.has(key)) {
+        problems.push(`${where}: round ${round}, question ${question} is named twice.`)
+        return
+      }
+      seen.add(key)
+      const texts = ['conflicts_with', 'reason', 'proposed_answer'].map((field) => {
+        const text = one[field]
+        if (typeof text !== 'string' || text.trim() === '') {
+          problems.push(`${where}: "${field}" is empty.`)
+          return ''
+        }
+        return text.trim()
+      })
+      conflicts.push({
+        round: round - 1,
+        question: question - 1,
+        conflictsWith: texts[0],
+        reason: texts[1],
+        proposedAnswer: texts[2]
+      })
+    })
+    if (problems.length > 0) {
+      return {
+        text: ['Nothing was taken. Fix this and call again:', ...problems].join('\n'),
+        failed: true
+      }
+    }
+    const review = this.review
+    this.holdUntilTurnEnd(this.secretary!, 'review', () => {
+      delete review.cleared
+      review.conflicts = conflicts
+    })
+    return { text: 'Taken: the user sees the conflicts.' }
   }
 
   private submitDecisionsTool(): AgentTool {
@@ -674,16 +979,17 @@ export class GreenfieldDiscuss implements Mode {
         failed: true
       }
     }
-    // Each decision takes the place of what was written for its question: the user sees it there.
-    const drafts = list.questions.map((_, place) => list.draftAnswers?.[place] ?? '')
-    for (const one of given) {
-      const answer = one.decision.trim()
-      list.decisions.set(one.question - 1, { answer, reason: one.reason.trim() })
-      drafts[one.question - 1] = answer
-    }
-    list.draftAnswers = drafts
-    delete list.deciding
-    this.tellChange()
+    this.holdUntilTurnEnd(this.secretary!, 'decide', () => {
+      // Each decision takes the place of what was written for its question: the user sees it there.
+      const drafts = list.questions.map((_, place) => list.draftAnswers?.[place] ?? '')
+      for (const one of given) {
+        const answer = one.decision.trim()
+        list.decisions.set(one.question - 1, { answer, reason: one.reason.trim() })
+        drafts[one.question - 1] = answer
+      }
+      list.draftAnswers = drafts
+      delete list.deciding
+    })
     const count = given.length === 1 ? '1 decision' : `${given.length} decisions`
     return { text: `Taken: ${count}. The user sees them and can change them before sending.` }
   }
@@ -716,7 +1022,7 @@ export class GreenfieldDiscuss implements Mode {
         failed: true
       }
     }
-    this.waitForUser(checked.merged)
+    this.holdUntilTurnEnd(this.secretary!, 'merge', () => this.waitForUser(checked.merged))
     const count = checked.merged.length
     const taken = `Taken: ${count} ${count === 1 ? 'question' : 'questions'} for the user.`
     return {

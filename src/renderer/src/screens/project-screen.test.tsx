@@ -338,7 +338,9 @@ describe('ProjectScreen', () => {
           { brand: 'claude', name: 'Claude Code 1', model: 'opus', effort: '', mode: 'plan' },
           { brand: 'claude', name: 'Claude Code 2', model: 'opus', effort: '', mode: 'plan' }
         ],
-        secretary: { brand: 'claude', model: 'opus', effort: '', mode: 'plan' }
+        secretary: { brand: 'claude', model: 'opus', effort: '', mode: 'plan' },
+        // The limits the form starts with.
+        limits: { maxQuestions: 5, maxRounds: 3 }
       })
       // The session screen gets what the CLI of each agent offers, as the form read it.
       expect(onStart).toHaveBeenCalledWith(SESSION, {
@@ -346,24 +348,36 @@ describe('ProjectScreen', () => {
       })
     })
 
-    it('sends the limits on the questions the user set, and none when the fields are empty', async () => {
+    it('sends the limits on the questions the user set, and none when they ask freely', async () => {
       const { user } = await openForm(async () => ({ session: SESSION }))
       await user.type(screen.getByRole('textbox', { name: 'What you want' }), 'A shop')
-      await user.type(
-        screen.getByRole('spinbutton', { name: 'Questions per agent in a round, at most' }),
-        '5'
-      )
+      const questions = screen.getByRole('spinbutton', {
+        name: 'Questions per agent in a round, at most'
+      })
+      const rounds = screen.getByRole('spinbutton', { name: 'Rounds of questions' })
+      // The form starts with 5 questions and 3 rounds.
+      expect(questions).toHaveValue(5)
+      expect(rounds).toHaveValue(3)
 
+      await user.clear(questions)
+      await user.type(questions, '7')
+      await user.clear(rounds)
       await user.click(screen.getByRole('button', { name: 'Start session' }))
       expect(window.api.startSession).toHaveBeenLastCalledWith(
-        expect.objectContaining({ limits: { maxQuestions: 5 } })
+        expect.objectContaining({ limits: { maxQuestions: 7 } })
       )
 
-      await user.type(screen.getByRole('spinbutton', { name: 'Rounds of questions' }), '3')
+      await user.click(screen.getByRole('checkbox', { name: 'Feel free to ask' }))
+      expect(questions).toBeDisabled()
+      expect(rounds).toBeDisabled()
       await user.click(screen.getByRole('button', { name: 'Start session' }))
       expect(window.api.startSession).toHaveBeenLastCalledWith(
-        expect.objectContaining({ limits: { maxQuestions: 5, maxRounds: 3 } })
+        expect.not.objectContaining({ limits: expect.anything() })
       )
+
+      // Unticked, the numbers the user typed are back.
+      await user.click(screen.getByRole('checkbox', { name: 'Feel free to ask' }))
+      expect(questions).toHaveValue(7)
     })
 
     it('sends the files every agent gets with what the user wants', async () => {

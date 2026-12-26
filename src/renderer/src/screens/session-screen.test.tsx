@@ -74,7 +74,9 @@ const api = {
   mergeQuestions: vi.fn(async () => {}),
   decideQuestions: vi.fn(async () => {}),
   keepDraftAnswers: vi.fn(async () => {}),
-  changeAnswer: vi.fn(async () => {}),
+  reviewAnswerChanges: vi.fn(async () => {}),
+  saveAnswerChanges: vi.fn(async () => {}),
+  dropAnswerChanges: vi.fn(async () => {}),
   answerQuestions: vi.fn(async () => {}),
   sendUserMessage: vi.fn(async () => {}),
   stopAgent: vi.fn(async () => {}),
@@ -147,16 +149,6 @@ describe('SessionScreen', () => {
     ).toEqual(['mockup.png', 'spec.pdf'])
     // They only show: the session keeps them.
     expect(within(files).queryByRole('button')).not.toBeInTheDocument()
-  })
-
-  it('names the app and the project at the foot of the sidebar', () => {
-    show()
-
-    expect(screen.getByRole('button', { name: 'AIvengers: theme' })).toHaveAttribute(
-      'title',
-      '/work/my-site'
-    )
-    expect(screen.getByText('my-site')).toBeInTheDocument()
   })
 
   it('closes the session', async () => {
@@ -533,59 +525,184 @@ describe('SessionScreen', () => {
     expect(api.sessionWhiteboard).toHaveBeenCalledWith(session.id)
   })
 
-  it('changes an answer on the whiteboard, and shows what it was', async () => {
-    const user = userEvent.setup()
-    const round = [{ question: 'Is it sold abroad?', askedBy: ['Planner'], answer: 'No.' }]
-    api.sessionWhiteboard.mockResolvedValue({ goal: session.goal, rounds: [round] })
-    show()
-    await user.click(screen.getByRole('button', { name: 'Whiteboard' }))
-    const change = await screen.findByRole('button', {
-      name: 'Change the answer of question 1 of round 1'
+  /** A whiteboard with one round of two answers, and its view open. */
+  async function openBoard(
+    user: ReturnType<typeof userEvent.setup>,
+    state = qna({ round: 2 }),
+    // A dialog that shows at once keeps the user from the view: it leads there itself.
+    open = true
+  ): Promise<void> {
+    api.sessionWhiteboard.mockResolvedValue({
+      goal: session.goal,
+      rounds: [
+        [
+          { question: 'Who buys the tea?', askedBy: ['Planner'], answer: 'Tea lovers.' },
+          { question: 'Is it sold abroad?', askedBy: ['Planner'], answer: 'No.' }
+        ]
+      ]
     })
+    api.sessionQna.mockResolvedValueOnce(state)
+    show()
+    if (!open) return
+    await user.click(screen.getByRole('button', { name: 'Whiteboard' }))
+    await screen.findByText('Is it sold abroad?')
+  }
+
+  it('edits the answers of the whiteboard, and hands what changed to the secretary', async () => {
+    const user = userEvent.setup()
+    await openBoard(user)
+    const edit = screen.getByRole('button', { name: 'Edit answers' })
 
     // While an agent is in a turn, nothing is changed: it could not be told.
     planner('working', [{ kind: 'sent', text: 'Ask.' }])
-    expect(change).toBeDisabled()
+    expect(edit).toBeDisabled()
+    expect(screen.getByText('Wait until every agent has ended its turn.')).toBeInTheDocument()
     planner('waiting', [{ kind: 'sent', text: 'Ask.' }, { kind: 'turn_end' }])
 
-    await user.click(change)
-    const field = screen.getByRole('textbox', { name: 'New answer' })
+    await user.click(edit)
+    const field = screen.getByRole('textbox', { name: 'Answer of question 2 of round 1' })
     expect(field).toHaveValue('No.')
-    const save = screen.getByRole('button', { name: 'Save and tell the agents' })
-    // The same answer is no change.
+    const save = screen.getByRole('button', { name: 'Save' })
     expect(save).toBeDisabled()
+    expect(screen.getByText(/Nothing is changed yet\./)).toBeInTheDocument()
+
+    // An empty answer is no answer.
     await user.clear(field)
+    expect(save).toBeDisabled()
+    expect(screen.getByText(/An answer cannot be empty\./)).toBeInTheDocument()
     await user.type(field, 'Yes, to Japan.')
-    api.sessionWhiteboard.mockResolvedValue({
-      goal: session.goal,
-      rounds: [[{ ...round[0], answer: 'Yes, to Japan.', before: 'No.', changedByUser: true }]]
-    })
+    expect(screen.getByText(/1 answer changed\./)).toBeInTheDocument()
+    expect(screen.getByText('Before: No.')).toBeInTheDocument()
     await user.click(save)
 
-    expect(api.changeAnswer).toHaveBeenCalledWith(session.id, 0, 0, 'Yes, to Japan.')
-    expect(await screen.findByText('Changed by you')).toBeInTheDocument()
-    expect(screen.getByText('Before: No.')).toBeInTheDocument()
-    expect(screen.queryByRole('textbox', { name: 'New answer' })).not.toBeInTheDocument()
-  })
+    expect(api.reviewAnswerChanges).toHaveBeenCalledWith(session.id, [
+      { round: 0, question: 1, answer: 'Yes, to Japan.' }
+    ])
 
-  it('keeps the field open, and says why, when an answer could not be changed', async () => {
-    const user = userEvent.setup()
+    // While the secretary checks, the changes show as not written, and nothing is edited.
+    const change = { round: 0, question: 1, answer: 'Yes, to Japan.' }
+    act(() =>
+      pushQna(session.id, qna({ round: 2, review: { changes: [change], reviewing: true } }))
+    )
+    expect(screen.getByText('The secretary is checking your changes')).toBeInTheDocument()
+    expect(screen.getByText('Not written yet')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit answers' })).not.toBeInTheDocument()
+
+    // No conflict: the changes are written, and the whiteboard is read again.
     api.sessionWhiteboard.mockResolvedValue({
       goal: session.goal,
-      rounds: [[{ question: 'Is it sold abroad?', askedBy: ['Planner'], answer: 'No.' }]]
+      rounds: [
+        [
+          { question: 'Who buys the tea?', askedBy: ['Planner'], answer: 'Tea lovers.' },
+          {
+            question: 'Is it sold abroad?',
+            askedBy: ['Planner'],
+            answer: 'Yes, to Japan.',
+            before: 'No.',
+            changedByUser: true
+          }
+        ]
+      ]
     })
-    api.changeAnswer.mockRejectedValueOnce(new Error('The answer could not be changed now.'))
-    show()
-    await user.click(screen.getByRole('button', { name: 'Whiteboard' }))
-    await user.click(
-      await screen.findByRole('button', { name: 'Change the answer of question 1 of round 1' })
-    )
-    const field = screen.getByRole('textbox', { name: 'New answer' })
-    await user.type(field, ' Never.')
-    await user.click(screen.getByRole('button', { name: 'Save and tell the agents' }))
+    act(() => pushQna(session.id, qna({ round: 2 })))
+    expect(await screen.findByText('Changed by you')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit answers' })).toBeEnabled()
+  })
 
-    expect(await screen.findByText('The answer could not be changed now.')).toBeInTheDocument()
-    expect(field).toHaveValue('No. Never.')
+  it('shows the conflicts the secretary found at their answers, to fix, save anyway or drop', async () => {
+    const user = userEvent.setup()
+    const change = { round: 0, question: 1, answer: 'Yes, to Japan.' }
+    await openBoard(
+      user,
+      qna({
+        round: 2,
+        review: {
+          changes: [change],
+          reviewing: false,
+          conflicts: [
+            {
+              round: 0,
+              question: 0,
+              conflictsWith: 'Round 1, question 2',
+              reason: 'Buyers abroad are not counted.',
+              proposedAnswer: 'Tea lovers at home and in Japan.'
+            }
+          ]
+        }
+      }),
+      false
+    )
+
+    // The conflicts are raised in a dialog, wherever the user is.
+    const dialog = await screen.findByRole('dialog', { name: 'The secretary found 1 conflict' })
+    expect(within(dialog).getByText('Who buys the tea?')).toBeInTheDocument()
+    expect(within(dialog).getByText('Buyers abroad are not counted.')).toBeInTheDocument()
+    const again = within(dialog).getByRole('button', { name: 'Check again' })
+    // Nothing new to check before the user takes a proposed answer.
+    expect(again).toBeDisabled()
+
+    await user.click(
+      within(dialog).getByRole('button', {
+        name: 'Use the proposed answer for question 1 of round 1'
+      })
+    )
+    await user.click(again)
+    expect(api.reviewAnswerChanges).toHaveBeenCalledWith(session.id, [
+      change,
+      { round: 0, question: 0, answer: 'Tea lovers at home and in Japan.' }
+    ])
+    await user.click(within(dialog).getByRole('button', { name: 'Save anyway' }))
+    expect(api.saveAnswerChanges).toHaveBeenCalledWith(session.id)
+
+    // The user can write other answers on the whiteboard instead: the conflicts stay there.
+    await user.click(within(dialog).getByRole('button', { name: 'Edit on the whiteboard' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Answer of question 2 of round 1' })).toHaveValue(
+      'Yes, to Japan.'
+    )
+    expect(screen.getByText('Buyers abroad are not counted.')).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: 'Use the proposed answer for question 1 of round 1' })
+    )
+    expect(screen.getByRole('textbox', { name: 'Answer of question 1 of round 1' })).toHaveValue(
+      'Tea lovers at home and in Japan.'
+    )
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(api.dropAnswerChanges).toHaveBeenCalledWith(session.id)
+  })
+
+  it('says why the secretary did not check, and why the answers cannot be edited while questions wait', async () => {
+    const user = userEvent.setup()
+    api.reviewAnswerChanges.mockRejectedValueOnce(new Error('The changes could not go now.'))
+    await openBoard(
+      user,
+      qna({
+        round: 2,
+        review: {
+          changes: [{ round: 0, question: 1, answer: 'Yes.' }],
+          reviewing: false,
+          problem: 'The secretary could not check the changes: No network.'
+        }
+      })
+    )
+
+    expect(screen.getByText('The secretary did not check your changes')).toBeInTheDocument()
+    expect(screen.getByText(/No network\./)).toBeInTheDocument()
+    // What could not be handed in stays on the screen, with the reason.
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText('The changes could not go now.')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Answer of question 2 of round 1' })).toHaveValue(
+      'Yes.'
+    )
+
+    act(() =>
+      pushQna(session.id, waiting({ questions: [{ text: 'Who pays?', askedBy: ['Planner'] }] }, 2))
+    )
+    expect(screen.getByRole('button', { name: 'Edit answers' })).toBeDisabled()
+    expect(
+      screen.getByText('Questions wait for your answers: send them first.')
+    ).toBeInTheDocument()
   })
 
   it('keeps what the user writes for the questions, and shows it again in a session opened again', async () => {

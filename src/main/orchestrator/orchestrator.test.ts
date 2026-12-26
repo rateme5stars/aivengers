@@ -43,6 +43,8 @@ function running(): {
     afterAgentTurn: AgentMessage[]
     afterEveryAgentTurn: AgentMessage[]
     afterMergeRequest: AgentMessage[]
+    /** How often the mode was told to drop the changes that wait. */
+    dropped: number
   }
   /** How often the orchestrator passed on that the mode changed, and how the mode says so. */
   changed: { count: number; tell: () => void }
@@ -58,7 +60,8 @@ function running(): {
   const next = {
     afterAgentTurn: [] as AgentMessage[],
     afterEveryAgentTurn: [] as AgentMessage[],
-    afterMergeRequest: [] as AgentMessage[]
+    afterMergeRequest: [] as AgentMessage[],
+    dropped: 0
   }
   const changed = { count: 0, tell: (): void => {} }
   const road = { stopTurn: vi.fn(async () => {}), closeCli: vi.fn() }
@@ -94,11 +97,14 @@ function running(): {
     listenToChanges: (listener) => (changed.tell = listener),
     qnaState: () => ({ round: 1, signals: {}, readBy: [], merging: false }),
     messagesAfterMergeRequest: () => next.afterMergeRequest.splice(0),
-    messagesAfterAnswerChange: (round, question, answer) =>
-      SESSION.agents.map((agent) => ({
-        agent: agent.name,
-        text: `changed ${round}/${question}: ${answer}`
-      })),
+    messagesAfterChangeRequest: (changes) => [
+      { agent: 'Critic', text: `check ${changes.map((one) => one.answer).join(', ')}` }
+    ],
+    messagesAfterSaveRequest: () =>
+      SESSION.agents.map((agent) => ({ agent: agent.name, text: 'changed' })),
+    dropAnswerChanges: () => {
+      next.dropped += 1
+    },
     messagesAfterDecideRequest: (questions) => [
       { agent: 'Secretary', text: `decide: ${questions.join(', ')}` }
     ],
@@ -462,23 +468,31 @@ describe('Orchestrator', () => {
     expect(told[0]).toBe('Planner done: ')
   })
 
-  it('tells every agent of an answer the user changed, but not while an agent is in a turn', async () => {
-    const { lead, sent, finishTurn } = running()
+  it('sends what the mode says for changes to the whiteboard, but not while an agent is in a turn', async () => {
+    const { lead, sent, finishTurn, next } = running()
     lead.sendStartMessages(GOAL)
     await settle()
 
-    expect(() => lead.sendAnswerChange(0, 1, 'Yes.')).toThrow(
-      'Wait until every agent has ended its turn, then change the answer.'
-    )
+    const wait = 'Wait until every agent has ended its turn, then change the answers.'
+    expect(() => lead.sendChangeRequest([{ round: 0, question: 1, answer: 'Yes.' }])).toThrow(wait)
+    expect(() => lead.sendSaveRequest()).toThrow(wait)
 
     await finishTurn('Planner')
     await finishTurn('Critic')
-    lead.sendAnswerChange(0, 1, 'Yes.')
+    lead.sendChangeRequest([{ round: 0, question: 1, answer: 'Yes.' }])
+    await settle()
+    expect(sent.at(-1)).toEqual(['Critic', 'check Yes.'])
+
+    await finishTurn('Critic')
+    lead.sendSaveRequest()
     await settle()
     expect(sent.slice(-2)).toEqual([
-      ['Planner', 'changed 0/1: Yes.'],
-      ['Critic', 'changed 0/1: Yes.']
+      ['Planner', 'changed'],
+      ['Critic', 'changed']
     ])
+
+    lead.dropAnswerChanges()
+    expect(next.dropped).toBe(1)
   })
 
   it('passes on that the mode changed, until the session is closed', () => {

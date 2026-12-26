@@ -145,4 +145,26 @@ describe('Whiteboard: an answer the user changes', () => {
     expect(() => board.changeAnswer(0, 0, ' Tea lovers. ')).toThrow('the same as before')
     expect(board.readAnsweredRounds()[0][0].changedByUser).toBeUndefined()
   })
+
+  it('shows the whiteboard as the changes would make it, without writing them', () => {
+    const board = answered()
+
+    const text = board.previewChanges([
+      { round: 0, question: 0, answer: 'Shops.' },
+      { round: 0, question: 1, answer: 'Yes.' }
+    ])
+
+    expect(text).toContain('Answer (changed by the user): Shops.\nBefore: Tea lovers.')
+    expect(text).toContain('Answer (changed by the user): Yes.\nBefore: No.')
+    expect(board.readAsText()).toContain('Answer: Tea lovers.')
+    expect(() => board.previewChanges([{ round: 0, question: 0, answer: ' ' }])).toThrow(
+      'The answer is empty'
+    )
+    expect(() =>
+      board.previewChanges([
+        { round: 0, question: 0, answer: 'A.' },
+        { round: 0, question: 0, answer: 'B.' }
+      ])
+    ).toThrow('Two changes are for the same question.')
+  })
 })

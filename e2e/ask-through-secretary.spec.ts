@@ -152,22 +152,37 @@ test('the agents hand their questions in, the user has them merged, the secretar
     await expect(answers.filter({ hasText: 'Who buys the tea?' })).toContainText('Tea lovers.')
     await expect(answers.filter({ hasText: 'Is it sold abroad?' })).toContainText('Decided 2.')
 
-    // The user changes an answer on the whiteboard: it keeps what the answer was, and
-    // every agent reads the whiteboard again.
-    await page.getByRole('button', { name: 'Change the answer of question 1 of round 1' }).click()
-    await page.getByRole('textbox', { name: 'New answer' }).fill('Shops and cafés.')
-    await page.getByRole('button', { name: 'Save and tell the agents' }).click()
+    // The user changes an answer on the whiteboard. The secretary checks the change first,
+    // and finds a conflict: nothing is written, and no agent is told.
+    await page.getByRole('button', { name: 'Edit answers' }).click()
+    const field = page.getByRole('textbox', { name: 'Answer of question 1 of round 1' })
+    await field.fill('Nobody.')
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    const conflicts = page.getByRole('dialog', { name: 'The secretary found 1 conflict' })
+    await expect(conflicts).toContainText('A shop needs someone who buys.')
+    expect((await agy.asked()).filter((line) => line.startsWith('reread '))).toEqual([])
+
+    // The user takes what the secretary proposes, and has it checked again: now it is
+    // written, with what the answer was, and the two agents read the whiteboard again.
+    await conflicts
+      .getByRole('button', { name: 'Use the proposed answer for question 1 of round 1' })
+      .click()
+    await conflicts.getByRole('button', { name: 'Check again' }).click()
+    await expect(conflicts).toHaveCount(0)
     const changed = answers.filter({ hasText: 'Who buys the tea?' })
+    await expect(changed).toContainText('Changed by you')
     await expect(changed).toContainText('Shops and cafés.')
     await expect(changed).toContainText('Before: Tea lovers.')
-    await expect(changed).toContainText('Changed by you')
+    // The two agents read at the same time: their lines come in no fixed order.
     await expect
-      .poll(async () => (await agy.asked()).filter((line) => line.startsWith('reread ')))
+      .poll(async () => (await agy.asked()).filter((line) => /^(review|reread) /.test(line)).sort())
       .toEqual([
         'reread Answer (changed by the user): Shops and cafés.',
-        'reread Before: Tea lovers.',
         'reread Answer (changed by the user): Shops and cafés.',
-        'reread Before: Tea lovers.'
+        'reread Before: Tea lovers.',
+        'reread Before: Tea lovers.',
+        'review clear',
+        'review conflict'
       ])
 
     // The whiteboard is kept with the session: it is there after the app starts again.

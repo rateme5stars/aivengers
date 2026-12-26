@@ -22,6 +22,9 @@ import { basename, dirname, join } from 'node:path'
 // - one that starts "The user has answered" says with the app's tool that it has no question
 //   left: first before it read the whiteboard, which the app refuses, then after; it notes
 //   what the tool answered each time, and each line of the whiteboard that is an answer;
+// - one that says "The user wants to change" checks the changes it lists: an answer changed to
+//   "Nobody." is a conflict, raised with the app's tool with "Shops and cafés." proposed; any
+//   other gets the tool that says nothing conflicts;
 // - one that starts "The user changed an answer" reads the whiteboard again with the app's
 //   tool, and notes the changed answer and what it was before;
 // - the first after the conversation is resumed gets "I go on with our conversation.";
@@ -240,6 +243,28 @@ function acp(): void {
       } else {
         say('Refused: ', 'I made nothing.')
       }
+    } else if (/The user wants to change/.test(message)) {
+      const changes = message.split('<changes>\n')[1]?.split('\n</changes>')[0] ?? ''
+      if (appTools === undefined) {
+        note('review no tools')
+      } else if (/Now: Nobody\./.test(changes)) {
+        const answer = await callAppTool(appTools, 'raise_conflicts', {
+          conflicts: [
+            {
+              round: 1,
+              question: 1,
+              conflicts_with: 'the goal: a shop that sells tea',
+              reason: 'A shop needs someone who buys.',
+              proposed_answer: 'Shops and cafés.'
+            }
+          ]
+        })
+        note(`review ${answer.failed ? 'refused' : 'conflict'}`)
+      } else {
+        const answer = await callAppTool(appTools, 'no_conflicts', {})
+        note(`review ${answer.failed ? 'refused' : 'clear'}`)
+      }
+      say('Done.')
     } else if (/asked you to decide/.test(message)) {
       const block = message.split('<questions>\n')[1]?.split('\n</questions>')[0] ?? ''
       const decisions = block.split('\n').map((line) => {

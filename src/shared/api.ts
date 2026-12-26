@@ -313,6 +313,38 @@ export interface QuestionsList {
  * its questions, or that it has none. An agent that handed in nothing has no
  * signal: it works still, it failed, or it did not do what it was told.
  */
+/** A new answer for a question that is on the whiteboard; `round` and `question` are its places, from 0. */
+export interface AnswerChange {
+  round: number
+  question: number
+  answer: string
+}
+
+/** An answer the secretary says cannot hold beside another, once the changes of the user are written. */
+export interface AnswerConflict {
+  /** The places of the answer it would change, from 0. */
+  round: number
+  question: number
+  /** The answer it conflicts with, in the secretary's words. */
+  conflictsWith: string
+  reason: string
+  proposedAnswer: string
+}
+
+/**
+ * Changes of the user to the whiteboard that are not written yet: the
+ * secretary checks them first, and no agent is told before.
+ */
+export interface AnswerReview {
+  changes: AnswerChange[]
+  /** Set while the secretary checks them. */
+  reviewing: boolean
+  /** What the secretary found; absent when it found nothing, or said nothing. */
+  conflicts?: AnswerConflict[]
+  /** Why there is no word of the secretary on them. */
+  problem?: string
+}
+
 export type AgentSignal = { kind: 'asked'; questions: string[] } | { kind: 'none' }
 
 /** Where the questions of the agents are, in the round that runs. */
@@ -332,6 +364,8 @@ export interface QnaState {
    * has none left in this round; one that asks after all opens them again.
    */
   closed?: 'rounds' | 'no-questions'
+  /** The changes to the whiteboard that wait for the secretary's check, or for the user. */
+  review?: AnswerReview
   /** The questions that wait for the user, once the user had them gathered. */
   list?: QuestionsList
 }
@@ -473,11 +507,17 @@ export interface Api {
    */
   answerQuestions(session: string, answers: string[]): Promise<void>
   /**
-   * Changes an answer that is on the whiteboard: `round` and `question` are
-   * its places, from 0. The whiteboard keeps what the answer was, and every
-   * agent is told to read it again. Refused while an agent is in a turn.
+   * Hands changes to answers that are on the whiteboard to the secretary,
+   * which checks them for conflicts; they take the place of changes that
+   * waited. Nothing is written before the secretary found no conflict, or
+   * the user saves anyway. Refused while an agent is in a turn, or while
+   * questions wait for the user.
    */
-  changeAnswer(session: string, round: number, question: number, answer: string): Promise<void>
+  reviewAnswerChanges(session: string, changes: AnswerChange[]): Promise<void>
+  /** Writes the changes that wait as they are, whatever the secretary said, and tells every agent. */
+  saveAnswerChanges(session: string): Promise<void>
+  /** Drops the changes that wait: the whiteboard stays as it is. */
+  dropAnswerChanges(session: string): Promise<void>
   /** Ends a running session: the CLI of every agent stops. The session is kept. */
   closeSession(session: string): Promise<void>
   /** The kept sessions of a project, the most recent first. */
@@ -525,7 +565,9 @@ const METHODS: Record<keyof Api, true> = {
   decideQuestions: true,
   keepDraftAnswers: true,
   answerQuestions: true,
-  changeAnswer: true,
+  reviewAnswerChanges: true,
+  saveAnswerChanges: true,
+  dropAnswerChanges: true,
   closeSession: true,
   listSessions: true,
   openSession: true,

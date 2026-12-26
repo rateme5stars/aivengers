@@ -1,38 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  CircleHelp,
-  ClipboardList,
-  EllipsisVertical,
-  LoaderCircle,
-  MessagesSquare,
-  Square
-} from 'lucide-react'
+import { CircleHelp, ClipboardList, LoaderCircle, MessagesSquare, Square } from 'lucide-react'
 import { toast } from 'sonner'
-import type {
-  AgentCatalog,
-  Project,
-  QnaState,
-  Session,
-  SessionSnapshot,
-  WhiteboardView
-} from '@shared/api'
+import type { AgentCatalog, QnaState, Session, SessionSnapshot, WhiteboardView } from '@shared/api'
 import { AgentLogo } from '@/components/agent-logo'
-import { AppLogo } from '@/components/app-logo'
 import { AgentChat } from '@/components/session/agent-chat'
+import { ConflictsDialog } from '@/components/session/conflicts-dialog'
 import { Discussion } from '@/components/session/discussion'
 import { PermissionDialog } from '@/components/session/permission-dialog'
 import { QuestionsPanel } from '@/components/session/questions-panel'
 import { RoundStatus } from '@/components/session/round-status'
 import { WhiteboardPanel } from '@/components/session/whiteboard-panel'
-import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 import {
   Sidebar,
   SidebarContent,
@@ -46,10 +23,8 @@ import {
   SidebarProvider,
   SidebarTrigger
 } from '@/components/ui/sidebar'
-import { useTheme } from '@/hooks/use-theme'
 import { agentColor } from '@/lib/agents'
 import { errorText } from '@/lib/errors'
-import type { Theme } from '@/lib/theme'
 
 const PANEL = 'mt-0 flex min-h-0 min-w-0 flex-1 flex-col'
 
@@ -66,39 +41,16 @@ const DRAFT_WAIT_MS = 400
 /** The view of the whiteboard, named the same way. */
 const WHITEBOARD_TAB = ' whiteboard'
 
-/** The foot of the sidebar: the app and the project, with a menu for how the window looks. */
-function SessionFooter({ project }: { project: Project }): React.JSX.Element {
-  const { theme, setTheme } = useTheme()
+/** The foot of the sidebar: the button that closes the session. */
+function SessionFooter({ onClose }: { onClose: () => void }): React.JSX.Element {
   return (
     <SidebarFooter className="border-t">
       <SidebarMenu>
         <SidebarMenuItem>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <SidebarMenuButton size="lg" aria-label="AIvengers: theme" title={project.path}>
-                {/* In a frame of its own: the button would size a bare icon as a small one. */}
-                <div className="flex aspect-square size-8 items-center justify-center">
-                  <AppLogo className="size-6" />
-                </div>
-                <div className="grid flex-1 text-left leading-tight">
-                  <span className="truncate text-sm font-semibold">AIvengers</span>
-                  <span className="truncate text-xs text-muted-foreground">{project.name}</span>
-                </div>
-                <EllipsisVertical className="ml-auto" />
-              </SidebarMenuButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent side="right" align="end" className="min-w-44">
-              <DropdownMenuLabel>Theme</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={theme}
-                onValueChange={(value) => setTheme(value as Theme)}
-              >
-                <DropdownMenuRadioItem value="system">System</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="light">Light</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="dark">Dark</DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <SidebarMenuButton tooltip="Close session" onClick={onClose}>
+            <Square />
+            <span>Close session</span>
+          </SidebarMenuButton>
         </SidebarMenuItem>
       </SidebarMenu>
     </SidebarFooter>
@@ -208,11 +160,18 @@ export function SessionScreen({
   /** What is on the whiteboard; before it is read, the goal alone. */
   const [board, setBoard] = useState<WhiteboardView>({ goal: session.goal, rounds: [] })
   const onBoard = tab === WHITEBOARD_TAB
+  const changesWait = qna?.review !== undefined
+  /** The conflicts the user closed the dialog on: they stay on the whiteboard. */
+  const [closedConflicts, setClosedConflicts] = useState('')
+  const conflictsKey =
+    qna?.review?.conflicts === undefined || qna.review.reviewing ? '' : JSON.stringify(qna.review)
 
   // Read when its view opens, and again when the questions that wait change:
-  // the answers of the user have just gone on it.
+  // the answers of the user have just gone on it. And when changes that waited
+  // wait no more: they may have been written.
   useEffect(() => {
-    if (!onBoard) return
+    // The dialog of the conflicts shows the questions too, wherever the user is.
+    if (!onBoard && !changesWait) return
     let current = true
     void window.api.sessionWhiteboard(session.id).then((next) => {
       if (current && next !== null) setBoard(next)
@@ -220,7 +179,7 @@ export function SessionScreen({
     return () => {
       current = false
     }
-  }, [session.id, onBoard, qna?.round])
+  }, [session.id, onBoard, qna?.round, changesWait])
 
   useEffect(() => {
     /** A new list shows at once unless the user is with an agent. */
@@ -297,16 +256,21 @@ export function SessionScreen({
       .finally(() => setSending(false))
   }
 
-  /** Changes an answer on the whiteboard, and shows the whiteboard as it is then. */
-  async function changeAnswer(round: number, question: number, answer: string): Promise<void> {
+  /** Why the answers of the whiteboard cannot be changed now; undefined when they can. */
+  const editBlocked = Object.values(snapshot.agents).some((view) => view.status === 'working')
+    ? 'Wait until every agent has ended its turn.'
+    : qna?.list !== undefined || qna?.merging
+      ? 'Questions wait for your answers: send them first.'
+      : undefined
+
+  /** Runs a change to the whiteboard, and says why when it could not be done. */
+  async function changeBoard(work: Promise<void>): Promise<void> {
     try {
-      await window.api.changeAnswer(session.id, round, question, answer)
+      await work
     } catch (error) {
       toast.error(errorText(error))
       throw error
     }
-    const next = await window.api.sessionWhiteboard(session.id)
-    if (next !== null) setBoard(next)
   }
 
   /** Has the questions handed in so far gathered into one list. */
@@ -348,15 +312,6 @@ export function SessionScreen({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2 text-sm">
-        <div className="ml-auto flex gap-2">
-          <Button variant="outline" size="sm" onClick={closeSession}>
-            <Square data-icon="inline-start" />
-            Close session
-          </Button>
-        </div>
-      </div>
-
       <SidebarProvider
         className="relative min-h-0 flex-1"
         style={{ '--sidebar-width': '14rem' } as React.CSSProperties}
@@ -441,7 +396,7 @@ export function SessionScreen({
               </nav>
             </SidebarGroup>
           </SidebarContent>
-          <SessionFooter project={session.project} />
+          <SessionFooter onClose={closeSession} />
         </Sidebar>
 
         <main className={PANEL}>
@@ -477,10 +432,18 @@ export function SessionScreen({
             />
           ) : onBoard ? (
             <WhiteboardPanel
+              // The changes that come back from the secretary are the ones to go on with.
+              key={qna?.review === undefined ? 'none' : JSON.stringify(qna.review)}
               board={board}
               agents={session.agents}
-              agentsWork={Object.values(snapshot.agents).some((view) => view.status === 'working')}
-              onChangeAnswer={changeAnswer}
+              {...(qna?.review === undefined ? {} : { review: qna.review })}
+              editing={{
+                ...(editBlocked === undefined ? {} : { blocked: editBlocked }),
+                onReview: (changes) =>
+                  changeBoard(window.api.reviewAnswerChanges(session.id, changes)),
+                onSaveAnyway: () => changeBoard(window.api.saveAnswerChanges(session.id)),
+                onDrop: () => changeBoard(window.api.dropAnswerChanges(session.id))
+              }}
             />
           ) : side === undefined ? (
             <Discussion
@@ -508,6 +471,25 @@ export function SessionScreen({
           )}
         </main>
       </SidebarProvider>
+
+      {shown &&
+        qna?.review !== undefined &&
+        conflictsKey !== '' &&
+        conflictsKey !== closedConflicts && (
+          <ConflictsDialog
+            key={conflictsKey}
+            review={qna.review}
+            board={board}
+            {...(editBlocked === undefined ? {} : { blocked: editBlocked })}
+            onReview={(changes) => changeBoard(window.api.reviewAnswerChanges(session.id, changes))}
+            onSaveAnyway={() => changeBoard(window.api.saveAnswerChanges(session.id))}
+            onEdit={() => {
+              setClosedConflicts(conflictsKey)
+              setTab(WHITEBOARD_TAB)
+            }}
+            onClose={() => setClosedConflicts(conflictsKey)}
+          />
+        )}
 
       {shown && (
         <PermissionDialog

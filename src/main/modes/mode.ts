@@ -1,4 +1,4 @@
-import type { QnaState } from '../../shared/api'
+import type { AnswerChange, QnaState } from '../../shared/api'
 import type { ModeFence } from '../fence/rules'
 import type { TurnEnd } from '../session/live'
 import type { AgentTool } from '../tools/server'
@@ -106,9 +106,12 @@ export interface Mode {
    */
   messagesAfterUserAnswers(answers: string[]): AgentMessage[]
   /**
-   * The messages to send when the user changed an answer that is on the
-   * whiteboard: `round` and `question` are its places, from 0. Throws when it
-   * cannot be changed.
+   * The messages to send when the user hands in changes to answers that are
+   * on the whiteboard. Throws when they cannot be taken.
    */
-  messagesAfterAnswerChange(round: number, question: number, answer: string): AgentMessage[]
+  messagesAfterChangeRequest(changes: AnswerChange[]): AgentMessage[]
+  /** The messages to send when the user has the changes that wait written as they are. */
+  messagesAfterSaveRequest(): AgentMessage[]
+  /** Drops the changes that wait. Throws when there are none, or they are being checked. */
+  dropAnswerChanges(): void
 }

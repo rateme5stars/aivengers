@@ -1,4 +1,4 @@
-import type { AnsweredQuestion, WhiteboardView } from '../../shared/api'
+import type { AnswerChange, AnsweredQuestion, WhiteboardView } from '../../shared/api'
 import type { AgentTool } from '../tools/server'
 
 export type { AnsweredQuestion }
@@ -58,6 +58,23 @@ export class Whiteboard {
     delete one.decidedBySecretary
     this.onChange()
     return { ...one, askedBy: [...one.askedBy] }
+  }
+
+  /**
+   * The whiteboard as an agent would read it once the given changes are
+   * written, without writing them. Throws as `changeAnswer` does, and when
+   * two changes are for one question.
+   */
+  previewChanges(changes: AnswerChange[]): string {
+    const seen = new Set<string>()
+    for (const change of changes) {
+      const key = `${change.round}:${change.question}`
+      if (seen.has(key)) throw new Error('Two changes are for the same question.')
+      seen.add(key)
+    }
+    const copy = new Whiteboard(this.goal, this.readAnsweredRounds())
+    for (const change of changes) copy.changeAnswer(change.round, change.question, change.answer)
+    return copy.readAsText()
   }
 
   /** The rounds of answered questions, the first round first. */

@@ -39,10 +39,18 @@ function publishSnapshot(snapshot: SessionSnapshot): void {
 
 /** The state as it is kept: the secretary does not go on with its work after a restart. */
 function withoutSecretaryAtWork(state: QnaState): QnaState {
-  if (state.list === undefined) return { ...state, merging: false }
+  const kept: QnaState = { ...state, merging: false }
+  if (state.review?.reviewing) {
+    kept.review = {
+      changes: state.review.changes,
+      reviewing: false,
+      problem: 'The session was closed while the secretary checked the changes.'
+    }
+  }
+  if (state.list === undefined) return kept
   const list = { ...state.list }
   delete list.deciding
-  return { ...state, merging: false, list }
+  return { ...kept, list }
 }
 
 /** Tells the window where the questions of the agents are in a session. */
@@ -349,8 +357,10 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     keepDraftAnswers: async (session, answers) =>
       lives.get(session)?.mode.keepDraftAnswers(answers),
     answerQuestions: async (session, answers) => running(session).lead.sendUserAnswers(answers),
-    changeAnswer: async (session, round, question, answer) =>
-      running(session).lead.sendAnswerChange(round, question, answer),
+    reviewAnswerChanges: async (session, changes) =>
+      running(session).lead.sendChangeRequest(changes),
+    saveAnswerChanges: async (session) => running(session).lead.sendSaveRequest(),
+    dropAnswerChanges: async (session) => running(session).lead.dropAnswerChanges(),
     closeSession: async (session) => end(session),
     listSessions: (project) => store.listSessions(project),
     async openSession(id) {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { SessionBrief } from '../mode'
 import { Whiteboard } from '../../whiteboard/whiteboard'
 import { GreenfieldDiscuss } from './greenfield-discuss'
@@ -109,8 +109,11 @@ describe('GreenfieldDiscuss', () => {
     const discuss = makeDiscuss('Secretary')
 
     expect(discuss.toolsFor('Secretary').map((tool) => tool.name)).toEqual([
+      'read_whiteboard',
       'submit_questions',
-      'submit_decisions'
+      'submit_decisions',
+      'raise_conflicts',
+      'no_conflicts'
     ])
     // An agent that discusses reads the whiteboard, and hands its own questions in.
     expect(discuss.toolsFor('Planner').map((tool) => tool.name)).toEqual([
@@ -122,8 +125,8 @@ describe('GreenfieldDiscuss', () => {
   })
 })
 
-/** Calls a tool of an agent, as its CLI would. */
-function callTool(
+/** Calls a tool of an agent, as its CLI would, in a turn that still runs. */
+function callToolInTurn(
   discuss: GreenfieldDiscuss,
   agent: string,
   tool: string,
@@ -132,6 +135,21 @@ function callTool(
   const found = discuss.toolsFor(agent).find((one) => one.name === tool)
   if (found === undefined) throw new Error(`${agent} has no tool ${tool}.`)
   return found.call(input) as { text: string; failed?: boolean }
+}
+
+/**
+ * A whole turn of an agent that calls one tool: what it hands in counts when
+ * the turn is over. A refused call ends no turn: the agent would call again.
+ */
+function callTool(
+  discuss: GreenfieldDiscuss,
+  agent: string,
+  tool: string,
+  input: Record<string, unknown> = {}
+): { text: string; failed?: boolean } {
+  const answer = callToolInTurn(discuss, agent, tool, input)
+  if (!answer.failed) discuss.messagesAfterAgentTurn(agent, { outcome: 'done' })
+  return answer
 }
 
 /** The first round as the tests play it: two agents ask, one has no question. */
@@ -854,21 +872,70 @@ describe('GreenfieldDiscuss: no agent has a question left', () => {
   })
 })
 
-describe('GreenfieldDiscuss: an answer the user changes', () => {
+describe('GreenfieldDiscuss: answers the user changes', () => {
+  const DONE = { outcome: 'done' } as const
+  const CHANGE = [{ round: 0, question: 1, answer: ' Yes, to Japan. ' }]
+  const CONFLICT = {
+    round: 1,
+    question: 1,
+    conflicts_with: 'Round 1, question 2: Yes, to Japan.',
+    reason: 'Tea lovers at home cannot be the only buyers of a shop that sells abroad.',
+    proposed_answer: 'Tea lovers at home and in Japan.'
+  }
+
   /** A session whose first round the user answered. */
-  function answered(): GreenfieldDiscuss {
-    const discuss = makeDiscuss('Secretary')
+  function answered(secretary: string | undefined = 'Secretary'): GreenfieldDiscuss {
+    const discuss = makeDiscuss(secretary)
     handInFirstRound(discuss)
     discuss.messagesAfterMergeRequest()
-    callTool(discuss, 'Secretary', 'submit_questions', MERGED)
-    discuss.messagesAfterUserAnswers(['Tea lovers.', 'No.'])
+    if (secretary !== undefined) callTool(discuss, secretary, 'submit_questions', MERGED)
+    discuss.messagesAfterUserAnswers(
+      discuss.qnaState().list!.questions.map((_, index) => (index === 1 ? 'No.' : 'Tea lovers.'))
+    )
     return discuss
   }
 
-  it('writes the change on the whiteboard, and tells every agent that discusses to read it again', () => {
+  it('hands the changes to the secretary first, and writes nothing', () => {
     const discuss = answered()
 
-    const messages = discuss.messagesAfterAnswerChange(0, 1, 'Yes, to Japan.')
+    const messages = discuss.messagesAfterChangeRequest(CHANGE)
+
+    expect(messages.map((message) => message.agent)).toEqual(['Secretary'])
+    const { text } = messages[0]
+    expect(text).toContain('The user wants to change 1 answer on the whiteboard.')
+    expect(text).toContain(
+      '<changes>\nRound 1, question 2: Is it sold abroad?\nBefore: No.\nNow: Yes, to Japan.\n</changes>'
+    )
+    // The whiteboard as it will be, not as it is.
+    expect(text).toContain('Answer (changed by the user): Yes, to Japan.\nBefore: No.')
+    // The goal is not up for change: an answer that contradicts it is a conflict.
+    expect(text).toContain('No answer may contradict it.')
+    expect(text).toContain(
+      'raise it on that changed answer, with the goal as what it conflicts with'
+    )
+    expect(text).toContain('`raise_conflicts`')
+    expect(text).toContain('`no_conflicts`')
+    expect(text).toContain('in the language the user writes in')
+    expect(text).not.toContain('You raised conflicts on an earlier version')
+    expect(board.readAnsweredRounds()[0][1].answer).toBe('No.')
+    expect(discuss.qnaState().review).toEqual({
+      changes: [{ round: 0, question: 1, answer: 'Yes, to Japan.' }],
+      reviewing: true
+    })
+    expect(messages[0].expects!.hasAgentAnswered()).toBe(false)
+    expect(messages[0].expects!.reminder).toContain('without saying whether the changes conflict')
+  })
+
+  it('writes the changes when the secretary found no conflict, once its turn is over', () => {
+    const discuss = answered()
+    const [review] = discuss.messagesAfterChangeRequest(CHANGE)
+
+    expect(callToolInTurn(discuss, 'Secretary', 'no_conflicts').failed).toBeUndefined()
+    expect(review.expects!.hasAgentAnswered()).toBe(true)
+    // Its turn still runs: nothing is written, and no agent could be told.
+    expect(board.readAnsweredRounds()[0][1].answer).toBe('No.')
+
+    const messages = discuss.messagesAfterAgentTurn('Secretary', DONE)
 
     expect(board.readAnsweredRounds()[0][1]).toMatchObject({
       answer: 'Yes, to Japan.',
@@ -876,43 +943,297 @@ describe('GreenfieldDiscuss: an answer the user changes', () => {
       changedByUser: true
     })
     expect(messages.map((message) => message.agent)).toEqual(['Planner', 'Critic', 'Builder'])
-    const { text } = messages[0]
-    expect(text).toContain('The user changed an answer on the whiteboard, in round 1:')
-    expect(text).toContain('Question: Is it sold abroad?\nBefore: No.\nNow: Yes, to Japan.')
-    expect(text).toContain('`read_whiteboard`')
-    expect(text).toContain('This message opens no round of questions')
-    expect(text).toContain('in the language the user writes in')
-    // The round that runs is as it was.
+    expect(messages[0].text).toContain('The user changed an answer on the whiteboard:')
+    expect(messages[0].text).toContain(
+      'Round 1, question 2: Is it sold abroad?\nBefore: No.\nNow: Yes, to Japan.'
+    )
+    expect(messages[0].text).toContain('This message opens no round of questions')
+    // The round that runs is as it was, and nothing waits any more.
     expect(discuss.qnaState()).toEqual({ round: 2, signals: {}, readBy: [], merging: false })
+    // Each agent owes a new reading of the whiteboard.
+    callTool(discuss, 'Critic', 'read_whiteboard')
+    expect(messages[0].expects!.hasAgentAnswered()).toBe(false)
+    expect(messages[1].expects!.hasAgentAnswered()).toBe(true)
+    expect(messages[0].expects!.reminder).toContain('without reading the whiteboard again')
   })
 
-  it('expects each agent to read the whiteboard again, after this change', () => {
+  it('shows the conflicts the secretary raised once its turn is over, and writes nothing', () => {
+    const discuss = answered()
+    const [review] = discuss.messagesAfterChangeRequest(CHANGE)
+
+    expect(
+      callToolInTurn(discuss, 'Secretary', 'raise_conflicts', { conflicts: [CONFLICT] }).failed
+    ).toBeUndefined()
+    expect(review.expects!.hasAgentAnswered()).toBe(true)
+    // Not before its turn is over: the user could not send it anything yet.
+    expect(discuss.qnaState().review).toEqual({
+      changes: [{ round: 0, question: 1, answer: 'Yes, to Japan.' }],
+      reviewing: true
+    })
+
+    expect(discuss.messagesAfterAgentTurn('Secretary', DONE)).toEqual([])
+
+    expect(discuss.qnaState().review).toEqual({
+      changes: [{ round: 0, question: 1, answer: 'Yes, to Japan.' }],
+      reviewing: false,
+      conflicts: [
+        {
+          round: 0,
+          question: 0,
+          conflictsWith: CONFLICT.conflicts_with,
+          reason: CONFLICT.reason,
+          proposedAnswer: CONFLICT.proposed_answer
+        }
+      ]
+    })
+    expect(board.readAnsweredRounds()[0][1].answer).toBe('No.')
+  })
+
+  it('has the secretary check again what the user sends after a conflict', () => {
+    const discuss = answered()
+    discuss.messagesAfterChangeRequest(CHANGE)
+    callToolInTurn(discuss, 'Secretary', 'raise_conflicts', { conflicts: [CONFLICT] })
+    discuss.messagesAfterAgentTurn('Secretary', DONE)
+
+    const [again] = discuss.messagesAfterChangeRequest([
+      ...CHANGE,
+      { round: 0, question: 0, answer: 'Tea lovers at home and in Japan.' }
+    ])
+
+    expect(again.text).toContain('The user wants to change 2 answers on the whiteboard.')
+    expect(again.text).toContain('You raised conflicts on an earlier version of these changes.')
+    expect(discuss.qnaState().review).toEqual({
+      changes: [
+        { round: 0, question: 1, answer: 'Yes, to Japan.' },
+        { round: 0, question: 0, answer: 'Tea lovers at home and in Japan.' }
+      ],
+      reviewing: true
+    })
+    callToolInTurn(discuss, 'Secretary', 'no_conflicts')
+    expect(discuss.messagesAfterAgentTurn('Secretary', DONE)).toHaveLength(3)
+    expect(board.readAnsweredRounds()[0].map((one) => one.answer)).toEqual([
+      'Tea lovers at home and in Japan.',
+      'Yes, to Japan.'
+    ])
+  })
+
+  it('refuses conflicts that name no answer, name one twice, or lack a field', () => {
+    const discuss = answered()
+    discuss.messagesAfterChangeRequest(CHANGE)
+
+    expect(callToolInTurn(discuss, 'Secretary', 'raise_conflicts', { conflicts: [] })).toEqual({
+      text: 'The list is empty. If nothing conflicts, call `no_conflicts` instead.',
+      failed: true
+    })
+    expect(
+      callToolInTurn(discuss, 'Secretary', 'raise_conflicts', {
+        conflicts: [
+          { ...CONFLICT, round: 4 },
+          CONFLICT,
+          { ...CONFLICT, reason: ' ' },
+          { ...CONFLICT, question: 2, proposed_answer: '' }
+        ]
+      })
+    ).toEqual({
+      text: [
+        'Nothing was taken. Fix this and call again:',
+        'Item 1: there is no round 4, question 1.',
+        'Item 3: round 1, question 1 is named twice.',
+        'Item 4: "proposed_answer" is empty.'
+      ].join('\n'),
+      failed: true
+    })
+    expect(callToolInTurn(discuss, 'Secretary', 'raise_conflicts', {}).failed).toBe(true)
+  })
+
+  it('takes no word of the secretary when no change is being checked', () => {
+    const discuss = answered()
+
+    for (const tool of ['raise_conflicts', 'no_conflicts']) {
+      expect(callToolInTurn(discuss, 'Secretary', tool, { conflicts: [CONFLICT] })).toEqual({
+        text: 'No change to the whiteboard is being checked now.',
+        failed: true
+      })
+    }
+  })
+
+  it('says why when the secretary ended its turn without a word, and lets the user save anyway', () => {
+    const discuss = answered()
+    discuss.messagesAfterChangeRequest(CHANGE)
+
+    expect(() => discuss.messagesAfterSaveRequest()).toThrow(
+      'The secretary is checking the changes now.'
+    )
+    expect(() => discuss.dropAnswerChanges()).toThrow('The secretary is checking the changes now.')
+    discuss.messagesAfterAgentTurn('Secretary', { outcome: 'failed', error: 'No network.' })
+
+    expect(discuss.qnaState().review).toEqual({
+      changes: [{ round: 0, question: 1, answer: 'Yes, to Japan.' }],
+      reviewing: false,
+      problem: 'The secretary could not check the changes: No network.'
+    })
+
+    const messages = discuss.messagesAfterSaveRequest()
+
+    expect(messages.map((message) => message.agent)).toEqual(['Planner', 'Critic', 'Builder'])
+    expect(board.readAnsweredRounds()[0][1].answer).toBe('Yes, to Japan.')
+    expect(discuss.qnaState().review).toBeUndefined()
+    expect(() => discuss.messagesAfterSaveRequest()).toThrow('No change to the whiteboard waits.')
+  })
+
+  it('drops the changes that wait, and leaves the whiteboard as it is', () => {
+    const discuss = answered()
+    discuss.messagesAfterChangeRequest(CHANGE)
+    callToolInTurn(discuss, 'Secretary', 'raise_conflicts', { conflicts: [CONFLICT] })
+    discuss.messagesAfterAgentTurn('Secretary', DONE)
+
+    discuss.dropAnswerChanges()
+
+    expect(discuss.qnaState().review).toBeUndefined()
+    expect(board.readAnsweredRounds()[0][1].answer).toBe('No.')
+    expect(() => discuss.dropAnswerChanges()).toThrow('No change to the whiteboard waits.')
+  })
+
+  it('takes no changes while questions wait, and merges none while changes wait', () => {
     const discuss = answered()
     callTool(discuss, 'Planner', 'read_whiteboard')
-    const [planner, critic] = discuss.messagesAfterAnswerChange(0, 1, 'Yes, to Japan.')
+    callTool(discuss, 'Planner', 'ask_questions', { questions: ['Who pays?'] })
+    discuss.messagesAfterChangeRequest(CHANGE)
 
-    // What Planner read before the change does not count.
-    expect(planner.expects!.hasAgentAnswered()).toBe(false)
-    expect(planner.expects!.reminder).toContain('without reading the whiteboard again')
-    expect(callTool(discuss, 'Planner', 'read_whiteboard').text).toContain(
-      'Answer (changed by the user): Yes, to Japan.\nBefore: No.'
+    expect(() => discuss.messagesAfterMergeRequest()).toThrow(
+      'Changes to the whiteboard wait: save or drop them first.'
     )
-    expect(planner.expects!.hasAgentAnswered()).toBe(true)
-    expect(critic.expects!.hasAgentAnswered()).toBe(false)
+    expect(() => discuss.messagesAfterChangeRequest(CHANGE)).toThrow(
+      'The secretary is checking the changes now.'
+    )
+    callToolInTurn(discuss, 'Secretary', 'no_conflicts')
+    discuss.messagesAfterAgentTurn('Secretary', DONE)
 
-    // A later change asks anew, with its own message: the earlier one owes nothing more.
-    const [, later] = discuss.messagesAfterAnswerChange(0, 0, 'Shops.')
-    expect(critic.expects!.hasAgentAnswered()).toBe(true)
-    expect(later.expects!.hasAgentAnswered()).toBe(false)
+    discuss.messagesAfterMergeRequest()
+    expect(() =>
+      discuss.messagesAfterChangeRequest([{ round: 0, question: 0, answer: 'Shops.' }])
+    ).toThrow('Questions wait for your answers: send them first, then change the whiteboard.')
   })
 
-  it('changes nothing, and tells nobody, when the answer cannot be changed', () => {
+  it('takes no change that cannot be written', () => {
     const discuss = answered()
 
-    expect(() => discuss.messagesAfterAnswerChange(0, 1, ' ')).toThrow('The answer is empty')
-    expect(() => discuss.messagesAfterAnswerChange(3, 0, 'X.')).toThrow(
-      'This question is not on the whiteboard.'
+    expect(() => discuss.messagesAfterChangeRequest([])).toThrow('Nothing is changed.')
+    expect(() =>
+      discuss.messagesAfterChangeRequest([{ round: 0, question: 1, answer: ' ' }])
+    ).toThrow('The answer is empty')
+    expect(() =>
+      discuss.messagesAfterChangeRequest([{ round: 3, question: 0, answer: 'X.' }])
+    ).toThrow('This question is not on the whiteboard.')
+    expect(discuss.qnaState().review).toBeUndefined()
+  })
+
+  it('goes on with the changes that waited in a session opened again', () => {
+    const discuss = answered()
+    discuss.messagesAfterChangeRequest(CHANGE)
+    callToolInTurn(discuss, 'Secretary', 'raise_conflicts', { conflicts: [CONFLICT] })
+    discuss.messagesAfterAgentTurn('Secretary', DONE)
+
+    const again = new GreenfieldDiscuss({
+      agents: ['Planner', 'Critic', 'Builder'],
+      whiteboard: board,
+      secretary: 'Secretary',
+      kept: discuss.qnaState()
+    })
+
+    expect(again.qnaState().review).toEqual(discuss.qnaState().review)
+    expect(again.messagesAfterSaveRequest()).toHaveLength(3)
+  })
+})
+
+describe('GreenfieldDiscuss: nothing counts before the turn is over', () => {
+  const DONE = { outcome: 'done' } as const
+
+  it('shows what an agent handed in only when its turn ended, however it ended', () => {
+    const discuss = makeDiscuss('Secretary')
+    const [planner] = discuss.messagesAtStart(BRIEF)
+    const changes = vi.fn()
+    discuss.listenToChanges(changes)
+
+    expect(
+      callToolInTurn(discuss, 'Planner', 'ask_questions', { questions: ['Who buys the tea?'] })
+        .failed
+    ).toBeUndefined()
+
+    // Taken, but the turn still runs: nothing shows, and nothing can be merged.
+    expect(discuss.qnaState().signals).toEqual({})
+    expect(changes).not.toHaveBeenCalled()
+    expect(() => discuss.messagesAfterMergeRequest()).toThrow(
+      'No agent has handed in a question in this round.'
     )
-    expect(board.readAnsweredRounds()[0][1].answer).toBe('No.')
+    // The orchestrator does not remind it: it did hand in.
+    expect(planner.expects!.hasAgentAnswered()).toBe(true)
+
+    // A later call in the same turn takes the place of the earlier one.
+    expect(
+      callToolInTurn(discuss, 'Planner', 'ask_questions', { questions: ['Who pays?'] }).text
+    ).toContain('They take the place of what you handed in before')
+
+    discuss.messagesAfterAgentTurn('Planner', { outcome: 'failed', error: 'No network.' })
+
+    expect(discuss.qnaState().signals).toEqual({
+      Planner: { kind: 'asked', questions: ['Who pays?'] }
+    })
+    expect(changes).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets an agent read the whiteboard and hand in within one turn of a later round', () => {
+    const discuss = makeDiscuss('Secretary')
+    handInFirstRound(discuss)
+    discuss.messagesAfterMergeRequest()
+    callTool(discuss, 'Secretary', 'submit_questions', MERGED)
+    discuss.messagesAfterUserAnswers(['Tea lovers.', 'No.'])
+
+    callToolInTurn(discuss, 'Planner', 'read_whiteboard')
+    expect(discuss.qnaState().readBy).toEqual([])
+    expect(callToolInTurn(discuss, 'Planner', 'no_questions').failed).toBeUndefined()
+    expect(discuss.qnaState().signals).toEqual({})
+
+    discuss.messagesAfterAgentTurn('Planner', DONE)
+
+    expect(discuss.qnaState()).toMatchObject({
+      readBy: ['Planner'],
+      signals: { Planner: { kind: 'none' } }
+    })
+  })
+
+  it('shows the merged list and the decisions only when the turn of the secretary ended', () => {
+    const discuss = makeDiscuss('Secretary')
+    handInFirstRound(discuss)
+    const [merge] = discuss.messagesAfterMergeRequest()
+
+    expect(callToolInTurn(discuss, 'Secretary', 'submit_questions', MERGED).failed).toBeUndefined()
+    expect(discuss.qnaState()).toMatchObject({ merging: true })
+    expect(discuss.qnaState().list).toBeUndefined()
+    expect(merge.expects!.hasAgentAnswered()).toBe(true)
+
+    discuss.messagesAfterAgentTurn('Secretary', DONE)
+
+    expect(discuss.qnaState().merging).toBe(false)
+    expect(discuss.qnaState().list!.questions).toHaveLength(2)
+    expect(discuss.qnaState().list!.problem).toBeUndefined()
+
+    const [decide] = discuss.messagesAfterDecideRequest([1], ['Tea lovers.', ''])
+    callToolInTurn(discuss, 'Secretary', 'submit_decisions', {
+      decisions: [{ question: 2, decision: 'No.', reason: 'It is simple.' }]
+    })
+    expect(discuss.qnaState().list).toMatchObject({ deciding: [1] })
+    expect(discuss.qnaState().list!.decisions).toBeUndefined()
+    expect(decide.expects!.hasAgentAnswered()).toBe(true)
+    // The user cannot send while it still works.
+    expect(() => discuss.messagesAfterUserAnswers(['Tea lovers.', 'No.'])).toThrow()
+
+    discuss.messagesAfterAgentTurn('Secretary', DONE)
+
+    expect(discuss.qnaState().list!.deciding).toBeUndefined()
+    expect(discuss.qnaState().list!.decisions).toEqual({
+      1: { answer: 'No.', reason: 'It is simple.' }
+    })
+    expect(discuss.qnaState().list!.decideProblem).toBeUndefined()
   })
 })
