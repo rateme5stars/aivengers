@@ -81,6 +81,10 @@ export interface Mode {
    * orchestrator listens: every event of the session goes through it.
    */
   listenToChanges(listener: () => void): void
+}
+
+/** A mode in which the agents ask the user questions, round after round. */
+export interface QnaMode extends Mode {
   /** Where the questions of the agents are, for the window to show. */
   qnaState(): QnaState
   /**
@@ -115,3 +119,6 @@ export interface Mode {
   /** Drops the changes that wait. Throws when there are none, or they are being checked. */
   dropAnswerChanges(): void
 }
+
+/** Whether a mode has rounds of questions. */
+export const isQnaMode = (mode: Mode): mode is QnaMode => 'qnaState' in mode

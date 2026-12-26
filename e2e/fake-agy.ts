@@ -243,6 +243,56 @@ function acp(): void {
       } else {
         say('Refused: ', 'I made nothing.')
       }
+    } else if (/^\[Help request of /.test(message)) {
+      // A free session: another agent asked for help, and the user passed it on.
+      say('It is ', 'fine.')
+    } else if (/^\[(Answer|No answer) to your help request/.test(message)) {
+      say(/^\[Answer/.test(message) ? 'Thanks.' : 'I go on alone.')
+    } else if (/^\[Whiteboard changed by the user\]/.test(message)) {
+      if (appTools === undefined) {
+        note('board no tools')
+      } else {
+        const board = await callAppTool(appTools, 'read_whiteboard', {})
+        note(`board ${board.text.split('\n').filter((line) => /^N\d+\. /.test(line)).length} notes`)
+      }
+      say('I read ', 'the whiteboard.')
+    } else if (/ask for help/i.test(message)) {
+      if (appTools === undefined) {
+        note('help no tools')
+      } else {
+        const answer = await callAppTool(appTools, 'ask_for_help', {
+          agent: 'Antigravity 2',
+          request: 'Review a.txt'
+        })
+        note(`help ${answer.failed ? 'refused' : 'taken'}`)
+      }
+      say('I asked ', 'for help.')
+    } else if (/what do the others do/i.test(message)) {
+      if (appTools === undefined) {
+        note('look no tools')
+      } else {
+        const answer = await callAppTool(appTools, 'what_you_doing', {})
+        for (const line of answer.text.split('\n')) {
+          if (/ is in (a|no) turn now/.test(line)) note(`look ${line}`)
+        }
+      }
+      say('I looked.')
+    } else if (/leave a note/i.test(message)) {
+      if (appTools === undefined) {
+        note('note no tools')
+      } else {
+        const answer = await callAppTool(appTools, 'write_note', { text: 'I own a.txt' })
+        note(`note ${answer.failed ? 'refused' : 'taken'}`)
+      }
+      say('Noted.')
+    } else if (/make a file/i.test(message)) {
+      let made = true
+      try {
+        writeFileSync(join(process.cwd(), 'made.txt'), 'by the agent')
+      } catch {
+        made = false
+      }
+      say(made ? 'I made made.txt.' : 'The fence kept me from making made.txt.')
     } else if (/The user wants to change/.test(message)) {
       const changes = message.split('<changes>\n')[1]?.split('\n</changes>')[0] ?? ''
       if (appTools === undefined) {

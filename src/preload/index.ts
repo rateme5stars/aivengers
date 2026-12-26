@@ -3,11 +3,13 @@ import {
   API_METHODS,
   channelOf,
   QNA_CHANNEL,
+  ROOM_CHANNEL,
   SNAPSHOT_CHANNEL,
   type Api,
   type ApiEvents,
   type ApiLocal,
   type QnaState,
+  type RoomState,
   type SessionSnapshot
 } from '../shared/api'
 
@@ -33,6 +35,12 @@ const events: ApiEvents = {
       listener(session, state)
     ipcRenderer.on(QNA_CHANNEL, handler)
     return () => ipcRenderer.removeListener(QNA_CHANNEL, handler)
+  },
+  onRoom(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, session: string, state: RoomState): void =>
+      listener(session, state)
+    ipcRenderer.on(ROOM_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(ROOM_CHANNEL, handler)
   }
 }
 

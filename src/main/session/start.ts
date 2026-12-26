@@ -3,6 +3,7 @@ import { stat } from 'fs/promises'
 import { folderContents } from '../folders'
 import {
   MIN_AGENTS,
+  MIN_AGENTS_FREE,
   SECRETARY_NAME,
   type QuestionLimits,
   type Session,
@@ -51,8 +52,13 @@ export async function startSession(
 ): Promise<StartResult> {
   const problems: string[] = []
   const goal = request.goal.trim()
-  if (goal === '') problems.push('Write what you want before you start.')
-  if (request.agents.length < MIN_AGENTS) problems.push(`Add ${MIN_AGENTS} agents or more.`)
+  // A free session has no workflow: no goal to start from, no secretary, no rounds of questions.
+  const free = request.mode === 'free'
+  if (!free && goal === '') problems.push('Write what you want before you start.')
+  if (free && request.agents.length < MIN_AGENTS_FREE) problems.push('Add an agent or more.')
+  if (!free && request.agents.length < MIN_AGENTS) {
+    problems.push(`Add ${MIN_AGENTS} agents or more.`)
+  }
 
   const { path } = request.project
   if (!(await isOpened(path))) problems.push(`The project is not in the list of the app: ${path}`)
@@ -77,9 +83,9 @@ export async function startSession(
   }
 
   // What comes over from the window is checked as it is, whatever its type says.
-  const secretary = request.secretary as StartRequest['secretary'] | undefined
-  if (secretary === undefined) problems.push('Choose the CLI of the secretary.')
-  if (seen.has(SECRETARY_NAME.toLowerCase())) {
+  const secretary = free ? undefined : request.secretary
+  if (!free && secretary === undefined) problems.push('Choose the CLI of the secretary.')
+  if (!free && seen.has(SECRETARY_NAME.toLowerCase())) {
     problems.push(`No agent can be called “${SECRETARY_NAME}”: it is the name of the secretary.`)
   }
 
@@ -88,7 +94,7 @@ export async function startSession(
     ['maxQuestions', 'The most questions of an agent in a round'],
     ['maxRounds', 'The number of rounds of questions']
   ] as const) {
-    const value = request.limits?.[key]
+    const value = free ? undefined : request.limits?.[key]
     if (value === undefined) continue
     if (!Number.isInteger(value) || value < 1) problems.push(`${what} is a whole number from 1.`)
     else limits[key] = value
@@ -133,14 +139,18 @@ export async function startSession(
       mode: request.mode,
       goal,
       agents,
-      secretary: {
-        brand: secretary!.brand,
-        name: SECRETARY_NAME,
-        model: secretary!.model,
-        effort: secretary!.effort,
-        mode: secretary!.mode,
-        title: AGENTS.find((one) => one.name === secretary!.brand)!.title
-      },
+      ...(secretary === undefined
+        ? {}
+        : {
+            secretary: {
+              brand: secretary.brand,
+              name: SECRETARY_NAME,
+              model: secretary.model,
+              effort: secretary.effort,
+              mode: secretary.mode,
+              title: AGENTS.find((one) => one.name === secretary.brand)!.title
+            }
+          }),
       ...(Object.keys(limits).length === 0 ? {} : { limits }),
       startedAt: now().toISOString()
     }

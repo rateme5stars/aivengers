@@ -49,6 +49,32 @@ describe('startSession', () => {
     })
   })
 
+  it('starts a free session with one agent, without a goal, a secretary or limits', async () => {
+    const free: StartRequest = {
+      project: REQUEST.project,
+      mode: 'free',
+      goal: ' ',
+      agents: [REQUEST.agents[1]],
+      // What a form of another mode would send counts for nothing.
+      secretary: REQUEST.secretary,
+      limits: { maxQuestions: 5 }
+    }
+
+    expect(await startSession(free, place(['claude'], { contents: async () => ['src'] }))).toEqual({
+      session: {
+        id: 'session-1',
+        project: REQUEST.project,
+        mode: 'free',
+        goal: '',
+        agents: [{ ...REQUEST.agents[1], title: 'Claude Code' }],
+        startedAt: '2026-12-19T12:00:00.000Z'
+      }
+    })
+    expect(await startSession({ ...free, agents: [] }, place(['claude']))).toEqual({
+      problems: ['Add an agent or more.']
+    })
+  })
+
   it('names each CLI that is gone since the form looked, once', async () => {
     expect(await startSession(REQUEST, place(['agy']))).toEqual({
       problems: ['Claude Code: the “claude” command is not installed.']

@@ -168,3 +168,73 @@ describe('Whiteboard: an answer the user changes', () => {
     ).toThrow('Two changes are for the same question.')
   })
 })
+
+describe('Whiteboard: the notes', () => {
+  it('keeps the notes of the user and of the agents, each with a number of its own', () => {
+    let changes = 0
+    const board = new Whiteboard('', [], () => (changes += 1))
+
+    expect(board.writeNote('Planner', ' I own a.ts ')).toEqual({
+      number: 1,
+      by: 'Planner',
+      text: 'I own a.ts'
+    })
+    board.writeNote('You', 'Use pnpm')
+    board.removeNote(2)
+    // The number of a note that was removed is not given again while a later one is there.
+    board.writeNote('Critic', 'First')
+    board.writeNote('Critic', 'Second')
+    board.removeNote(2)
+
+    expect(board.readNotes()).toEqual([
+      { number: 1, by: 'Planner', text: 'I own a.ts' },
+      { number: 3, by: 'Critic', text: 'Second' }
+    ])
+    expect(changes).toBe(6)
+    expect(board.readAsView()).toEqual({ goal: '', rounds: [], notes: board.readNotes() })
+  })
+
+  it('refuses a note that is empty or too long, and a note that is not there', () => {
+    const board = new Whiteboard('')
+
+    expect(() => board.writeNote('You', '  ')).toThrow(
+      'The note is empty: write what the others should read.'
+    )
+    expect(() => board.writeNote('You', 'x'.repeat(2001))).toThrow(
+      'The note is too long: write 2000 characters at most.'
+    )
+    expect(() => board.removeNote(1)).toThrow('This note is not on the whiteboard.')
+  })
+
+  it('reads as its notes alone when the session has no goal', () => {
+    const board = new Whiteboard('')
+
+    expect(board.readAsText()).toBe('# Whiteboard\n\n## Notes\n\nNobody has written a note yet.')
+    board.writeNote('You', 'Use pnpm')
+    expect(board.readAsText()).toBe('# Whiteboard\n\n## Notes\n\nN1. By You: Use pnpm')
+  })
+
+  it('shows the notes after the questions of a session that has a goal, and none when there are none', () => {
+    const board = new Whiteboard('A shop.', [], () => {}, [{ number: 4, by: 'You', text: 'Kept' }])
+
+    expect(board.readAsText()).toBe(
+      [
+        '# Whiteboard',
+        '',
+        '## Goal',
+        '',
+        'A shop.',
+        '',
+        '## Questions and answers',
+        '',
+        'The user has answered no question yet.',
+        '',
+        '## Notes',
+        '',
+        'N4. By You: Kept'
+      ].join('\n')
+    )
+    expect(new Whiteboard('A shop.').readAsText()).not.toContain('## Notes')
+    expect(new Whiteboard('A shop.').readAsView()).toEqual({ goal: 'A shop.', rounds: [] })
+  })
+})

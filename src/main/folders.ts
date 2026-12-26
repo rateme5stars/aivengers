@@ -1,4 +1,5 @@
 import { readdir, realpath } from 'fs/promises'
+import { isSecret } from './fence/rules'
 import { join, relative, resolve, sep } from 'path'
 import { personalRoots, isInside } from './fence/rules'
 import type { FolderEntry } from '../shared/api'
@@ -21,7 +22,9 @@ export async function listFolder(project: string, path: string): Promise<FolderE
     .map((entry) => ({
       name: entry.name,
       path: relative(root, join(folder, entry.name)).split(sep).join('/'),
-      dir: entry.isDirectory()
+      dir: entry.isDirectory(),
+      // The fence closes these to the agents by their name alone.
+      ...(!entry.isDirectory() && isSecret(entry.name) ? { secret: true as const } : {})
     }))
     .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name))
 }

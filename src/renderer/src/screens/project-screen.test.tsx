@@ -380,6 +380,53 @@ describe('ProjectScreen', () => {
       expect(questions).toHaveValue(7)
     })
 
+    it('starts a free session with one agent, without an idea or a secretary', async () => {
+      window.api = {
+        ...window.api,
+        readCatalog: vi.fn().mockResolvedValue({
+          name: 'claude',
+          models: [{ id: 'opus', label: 'Opus', efforts: [], isDefault: true }],
+          modes: [{ id: 'plan', label: 'plan' }],
+          usage: { windows: [] },
+          problems: {}
+        }),
+        startSession: vi.fn(async () => ({ session: SESSION }))
+      }
+      const user = userEvent.setup()
+      const onStart = vi.fn()
+      render(<ProjectScreen project={project} onBack={vi.fn()} onStart={onStart} />)
+
+      await user.click(screen.getByRole('button', { name: 'Free' }))
+
+      // The folder is taken as it is: nothing is read of it, nothing is asked.
+      expect(window.api.projectContents).not.toHaveBeenCalled()
+      expect(screen.queryByRole('textbox', { name: 'What you want' })).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('combobox', { name: 'CLI of the secretary' })
+      ).not.toBeInTheDocument()
+      expect(screen.queryByRole('checkbox', { name: 'Feel free to ask' })).not.toBeInTheDocument()
+      const start = screen.getByRole('button', { name: 'Start session' })
+      expect(start).toBeDisabled()
+      expect(screen.getByText('Add an agent or more.')).toBeInTheDocument()
+
+      await user.click(await screen.findByRole('button', { name: 'Add Agent for Claude Code' }))
+      await user.click(screen.getByRole('combobox', { name: 'Permission mode' }))
+      await user.click(await screen.findByRole('option', { name: 'plan' }))
+      await user.click(start)
+
+      expect(window.api.startSession).toHaveBeenCalledWith({
+        project,
+        mode: 'free',
+        goal: '',
+        agents: [
+          { brand: 'claude', name: 'Claude Code 1', model: 'opus', effort: '', mode: 'plan' }
+        ]
+      })
+      expect(onStart).toHaveBeenCalledWith(SESSION, {
+        claude: expect.objectContaining({ name: 'claude' })
+      })
+    })
+
     it('sends the files every agent gets with what the user wants', async () => {
       const { user } = await openForm(async () => ({ session: SESSION }))
       window.api.pickFiles = vi.fn().mockResolvedValue(['/Users/ann/mockup.png'])

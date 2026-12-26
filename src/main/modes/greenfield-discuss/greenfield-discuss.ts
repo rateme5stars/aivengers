@@ -14,7 +14,7 @@ import type { TurnEnd } from '../../session/live'
 import { firstMessage } from '../../session/uploads'
 import type { AgentTool, ToolAnswer } from '../../tools/server'
 import { READ_WHITEBOARD_TOOL, whiteboardTool, type Whiteboard } from '../../whiteboard/whiteboard'
-import type { AgentExpectation, AgentMessage, Mode, SessionBrief } from '../mode'
+import type { AgentExpectation, AgentMessage, QnaMode, SessionBrief } from '../mode'
 import { answersBrief, closingBrief, closingReminder, type QnaToolNames } from './answers-brief'
 import { greenfieldDiscussIntroduction } from './brief'
 import {
@@ -99,7 +99,7 @@ type HeldKind = 'read' | 'signal' | 'merge' | 'decide' | 'review'
  * taken or refused. It counts only when the turn of the agent is over:
  * until then nothing shows, and nothing can be done with it.
  */
-export class GreenfieldDiscuss implements Mode {
+export class GreenfieldDiscuss implements QnaMode {
   /** The agents read the project and change none of its files. */
   readonly fence: ModeFence = { projectAccess: 'read-only' }
 

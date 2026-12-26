@@ -9,6 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { ProjectScreen } from '@/screens/project-screen'
 import { ProjectsScreen } from '@/screens/projects-screen'
+import { RoomScreen } from '@/screens/room-screen'
 import { SessionScreen } from '@/screens/session-screen'
 
 /**
@@ -163,12 +164,21 @@ function App(): React.JSX.Element {
           <div key={tab.key} hidden={tab.key !== active} className="flex min-h-0 flex-1 flex-col">
             {tab.open !== null ? (
               // Closing a session goes back to its project.
-              <SessionScreen
-                session={tab.open.session}
-                catalogs={tab.open.catalogs}
-                shown={tab.key === active}
-                onClose={() => change(tab.key, { open: null })}
-              />
+              tab.open.session.mode === 'free' ? (
+                <RoomScreen
+                  session={tab.open.session}
+                  catalogs={tab.open.catalogs}
+                  shown={tab.key === active}
+                  onClose={() => change(tab.key, { open: null })}
+                />
+              ) : (
+                <SessionScreen
+                  session={tab.open.session}
+                  catalogs={tab.open.catalogs}
+                  shown={tab.key === active}
+                  onClose={() => change(tab.key, { open: null })}
+                />
+              )
             ) : (
               <div className="relative min-h-0 flex-1 overflow-y-auto">
                 {tab.project ? (

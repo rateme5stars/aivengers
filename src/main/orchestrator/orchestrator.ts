@@ -1,5 +1,12 @@
 import type { AnswerChange } from '../../shared/api'
-import type { AgentExpectation, AgentMessage, Mode, SessionBrief } from '../modes/mode'
+import {
+  isQnaMode,
+  type AgentExpectation,
+  type AgentMessage,
+  type Mode,
+  type QnaMode,
+  type SessionBrief
+} from '../modes/mode'
 import type { LiveSession, TurnEnd } from '../session/live'
 
 /**
@@ -68,17 +75,36 @@ export class Orchestrator {
   }
 
   /**
+   * Sends messages the mode made for something the user did, when no method
+   * here is for it: the mode of the session is asked by the one that knows it.
+   */
+  sendModeMessages(messages: AgentMessage[]): void {
+    this.sendMessages(messages)
+  }
+
+  /** The names of the agents that are in a turn now. */
+  listAgentsInTurn(): string[] {
+    return [...this.agentsInTurn]
+  }
+
+  /** The mode, when it has rounds of questions. Throws when it has none. */
+  private qnaMode(): QnaMode {
+    if (!isQnaMode(this.mode)) throw new Error('This session has no rounds of questions.')
+    return this.mode
+  }
+
+  /**
    * The user asked for the questions handed in so far to be gathered into one
    * list: the mode says what to send now. Agents that still work are not
    * waited for: the user chose to go on with what is there.
    */
   sendMergeRequest(): void {
-    this.sendMessages(this.mode.messagesAfterMergeRequest())
+    this.sendMessages(this.qnaMode().messagesAfterMergeRequest())
   }
 
   /** The user left questions to the secretary: the mode says what to send now. */
   sendDecideRequest(questions: number[], answers: string[]): void {
-    this.sendMessages(this.mode.messagesAfterDecideRequest(questions, answers))
+    this.sendMessages(this.qnaMode().messagesAfterDecideRequest(questions, answers))
   }
 
   /**
@@ -89,7 +115,7 @@ export class Orchestrator {
     if (this.isAnyAgentInTurn()) {
       throw new Error('Wait until every agent has ended its turn, then send the answers.')
     }
-    this.sendMessages(this.mode.messagesAfterUserAnswers(answers))
+    this.sendMessages(this.qnaMode().messagesAfterUserAnswers(answers))
   }
 
   /**
@@ -98,18 +124,18 @@ export class Orchestrator {
    */
   sendChangeRequest(changes: AnswerChange[]): void {
     this.refuseChangeDuringTurn()
-    this.sendMessages(this.mode.messagesAfterChangeRequest(changes))
+    this.sendMessages(this.qnaMode().messagesAfterChangeRequest(changes))
   }
 
   /** The user has the changes that wait written as they are: the mode says what to send now. */
   sendSaveRequest(): void {
     this.refuseChangeDuringTurn()
-    this.sendMessages(this.mode.messagesAfterSaveRequest())
+    this.sendMessages(this.qnaMode().messagesAfterSaveRequest())
   }
 
   /** The user drops the changes that wait. */
   dropAnswerChanges(): void {
-    this.mode.dropAnswerChanges()
+    this.qnaMode().dropAnswerChanges()
   }
 
   private refuseChangeDuringTurn(): void {

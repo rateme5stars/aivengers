@@ -5,8 +5,10 @@ import { join } from 'path'
 import type {
   AgentView,
   AnsweredQuestion,
+  Note,
   QnaState,
   QuestionForUser,
+  RoomState,
   Session,
   SessionInfo
 } from '../../shared/api'
@@ -34,6 +36,10 @@ export interface Saved {
    * and the list that waits for the user with what the user wrote and did not send.
    */
   qna?: QnaState
+  /** The notes on the whiteboard; absent in a session without any. */
+  notes?: Note[]
+  /** The room of a free session: what was said in it, and the help requests that waited. */
+  room?: Pick<RoomState, 'entries' | 'helpRequests'>
   /** The list that waited, in a session kept before the app kept `qna`. */
   waitingQuestions?: {
     round: number
@@ -52,7 +58,8 @@ export const TITLE_MAX = 80
 
 /** The name of a session: the one the user gave it, or the first line of its goal. */
 export function sessionTitle(session: Session): string {
-  return session.title || session.goal.split('\n', 1)[0].trim()
+  // A free session starts without a goal: it is named for what it is.
+  return session.title || session.goal.split('\n', 1)[0].trim() || 'Free session'
 }
 
 /** How long a change waits for the next before the session is written. */

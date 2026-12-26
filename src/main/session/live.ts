@@ -193,6 +193,16 @@ export interface TurnEnd {
   error?: string
 }
 
+/** What an agent is at, at one moment. */
+export interface AgentWork {
+  /** Whether it is in a turn now. */
+  working: boolean
+  /** The last message it got; empty before the first. */
+  lastMessage: string
+  /** All it wrote since that message: so far, while it works. */
+  lastReply: string
+}
+
 /** One agent of a session that runs, for the one that talks to it. */
 export interface LiveAgent {
   /**
@@ -279,6 +289,22 @@ export class LiveSession {
       .slice(lastSent + 1)
       .flatMap((entry) => (entry.kind === 'text' ? [entry.text] : []))
       .join('\n\n')
+  }
+
+  /**
+   * What an agent is at now: whether it works, the last message it got, and
+   * all it wrote since, as `readLastTurnReply` gives it. Throws when no agent
+   * has the name.
+   */
+  readAgentWork(name: string): AgentWork {
+    const view = this.views[name]
+    if (view === undefined) throw new Error(`No agent of the session is called ${name}.`)
+    const lastSent = view.activity.findLast((entry) => entry.kind === 'sent')
+    return {
+      working: view.status === 'working',
+      lastMessage: lastSent?.kind === 'sent' ? lastSent.text : '',
+      lastReply: this.readLastTurnReply(name)
+    }
   }
 
   /** The names of the agents of the session, in their order: those that discuss, without the secretary. */

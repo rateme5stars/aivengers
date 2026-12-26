@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Session } from '../../shared/api'
 import type { AgentRoad, Listener } from '../session/agent'
 import { LiveSession, type Opener } from '../session/live'
-import type { AgentMessage, Mode, SessionBrief } from '../modes/mode'
+import type { AgentMessage, QnaMode, SessionBrief } from '../modes/mode'
 import { Orchestrator } from './orchestrator'
 
 const SESSION: Session = {
@@ -81,7 +81,7 @@ function running(): {
   const live = new LiveSession(SESSION, () => {}, open)
   // A mode the test plays: at the start every agent gets the bare goal; it notes
   // what it is asked, and answers with the messages the test put in `next`.
-  const mode: Mode = {
+  const mode: QnaMode = {
     fence: { projectAccess: 'read-only' },
     toolsFor: () => [],
     messagesAtStart: (brief) =>
@@ -156,6 +156,44 @@ describe('Orchestrator', () => {
     ])
     expect(live.snapshot().agents.Planner.status).toBe('working')
     expect(live.snapshot().agents.Critic.status).toBe('working')
+  })
+
+  it('sends messages the mode made for something the user did, and names the agents in a turn', async () => {
+    const { lead, live, sent, finishTurn } = running()
+
+    lead.sendModeMessages([{ agent: 'Critic', text: 'Review the shop.' }])
+    await settle()
+
+    expect(sent).toEqual([['Critic', 'Review the shop.']])
+    expect(lead.listAgentsInTurn()).toEqual(['Critic'])
+    // What the side of the CLIs knows of the agent, for a mode that shows it to another agent.
+    expect(live.readAgentWork('Critic')).toEqual({
+      working: true,
+      lastMessage: 'Review the shop.',
+      lastReply: ''
+    })
+    expect(live.readAgentWork('Planner')).toEqual({
+      working: false,
+      lastMessage: '',
+      lastReply: ''
+    })
+    await finishTurn('Critic')
+    expect(lead.listAgentsInTurn()).toEqual([])
+  })
+
+  it('refuses what is of the rounds of questions in a mode that has none', () => {
+    const { live } = running()
+    const lead = new Orchestrator(live, {
+      fence: { projectAccess: 'read-write' },
+      toolsFor: () => [],
+      messagesAtStart: () => [],
+      messagesAfterAgentTurn: () => [],
+      messagesAfterEveryAgentTurn: () => [],
+      listenToChanges: () => {}
+    })
+
+    expect(() => lead.sendMergeRequest()).toThrow('This session has no rounds of questions.')
+    expect(() => lead.sendUserAnswers(['Yes'])).toThrow('This session has no rounds of questions.')
   })
 
   it('sends what the mode answers when an agent ends its turn', async () => {

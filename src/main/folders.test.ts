@@ -22,10 +22,10 @@ afterEach(async () => {
 })
 
 describe('listFolder', () => {
-  it('lists the project folder: folders first, then files, by name', async () => {
+  it('lists the project folder: folders first, then files, by name, with the files that hold secrets marked', async () => {
     expect(await listFolder(project, '')).toEqual([
       { name: 'src', path: 'src', dir: true },
-      { name: '.env', path: '.env', dir: false },
+      { name: '.env', path: '.env', dir: false, secret: true },
       { name: 'README.md', path: 'README.md', dir: false }
     ])
   })

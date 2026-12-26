@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useId, useState } from 'react'
-import { ArrowLeft, Play, Sprout, Wrench } from 'lucide-react'
+import { ArrowLeft, MessagesSquare, Play, Sprout, Wrench } from 'lucide-react'
 import {
   MIN_AGENTS,
+  MIN_AGENTS_FREE,
   SECRETARY_NAME,
   type AgentCatalog,
   type Project,
   type Session,
-  type SessionInfo
+  type SessionInfo,
+  type SessionMode,
+  type StartRequest
 } from '@shared/api'
 import { AgentCards } from '@/components/agent-cards'
 import { FileDrop } from '@/components/file-drop'
@@ -44,17 +47,39 @@ const DEFAULT_MAX_ROUNDS = '3'
 /** The first step of a setup: how the new session works, one card for each way. */
 function ModeChoice({
   busy,
-  onGreenfield
+  onGreenfield,
+  onFree
 }: {
   busy: boolean
   onGreenfield: () => void
+  onFree: () => void
 }): React.JSX.Element {
   return (
     <section aria-labelledby="new-session" className="flex flex-col gap-3">
       <h3 id="new-session" className="text-base font-semibold">
         New session
       </h3>
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-3">
+        <Card className="relative border transition-colors hover:border-primary/60 has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <MessagesSquare className="size-5 text-muted-foreground" aria-hidden />
+              <button
+                type="button"
+                className="outline-none after:absolute after:inset-0 after:rounded-[inherit]"
+                aria-describedby="mode-free"
+                disabled={busy}
+                onClick={onFree}
+              >
+                Free
+              </button>
+            </CardTitle>
+            <CardDescription id="mode-free">
+              No workflow, in the folder as it is. The agents know of each other and do what you
+              tell them, as each would in a terminal.
+            </CardDescription>
+          </CardHeader>
+        </Card>
         {/* The whole card is the button's target: the button stretches over it. */}
         <Card className="relative border transition-colors hover:border-primary/60 has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50">
           <CardHeader>
@@ -110,6 +135,9 @@ export function ProjectScreen({
   const id = useId()
   /** Whether the form of a new session shows: the screen of the project comes first. */
   const [setting, setSetting] = useState(false)
+  /** How the session of the form works: the card the user chose. */
+  const [mode, setMode] = useState<SessionMode>('greenfield')
+  const free = mode === 'free'
   const [shared, setShared] = useState('')
   /** The files every agent gets with the goal, where they are on this computer. */
   const [files, setFiles] = useState<string[]>([])
@@ -192,8 +220,17 @@ export function ProjectScreen({
   }
 
   /** The first thing the start waits for, in the order of the page; none when it is ready. */
-  const missing =
-    shared.trim() === ''
+  const agentsMissing = agents.some((agent) => nameProblem(agents, agent) !== undefined)
+    ? 'Give each agent a name of its own.'
+    : agents.some((agent) => emptyFields(agent.catalog, agent.choice).length > 0)
+      ? 'Choose every field left empty.'
+      : undefined
+  // A free session needs its agents only: no idea to start from, no secretary.
+  const missing = free
+    ? agents.length < MIN_AGENTS_FREE
+      ? 'Add an agent or more.'
+      : agentsMissing
+    : shared.trim() === ''
       ? 'Write what you want.'
       : agents.length < MIN_AGENTS
         ? `Add ${MIN_AGENTS} agents or more.`
@@ -203,40 +240,47 @@ export function ProjectScreen({
             ? `No agent can be called ${SECRETARY_NAME}: it is the name of the secretary.`
             : secretary === null
               ? 'Choose the CLI of the secretary.'
-              : agents.some((agent) => emptyFields(agent.catalog, agent.choice).length > 0) ||
-                  emptyFields(secretary.catalog, secretary.choice).length > 0
-                ? 'Choose every field left empty.'
-                : undefined
+              : (agentsMissing ??
+                (emptyFields(secretary.catalog, secretary.choice).length > 0
+                  ? 'Choose every field left empty.'
+                  : undefined))
   const ready = missing === undefined
+
+  /** What the form asks the main process to start, in the mode of the card the user chose. */
+  function startRequest(): StartRequest {
+    const chosen = agents.map(({ brand, name, choice, context, files }) => ({
+      brand,
+      name,
+      ...choice,
+      // What only this agent is told and given, when there is something.
+      ...(context.trim() === '' ? {} : { context }),
+      ...(files.length === 0 ? {} : { files })
+    }))
+    if (free) return { project, mode: 'free', goal: '', agents: chosen }
+    return {
+      project,
+      mode: 'greenfield',
+      goal: shared,
+      ...(files.length > 0 ? { files } : {}),
+      agents: chosen,
+      secretary: { brand: secretary!.brand, ...secretary!.choice },
+      ...(askFreely || (maxQuestions === '' && maxRounds === '')
+        ? {}
+        : {
+            limits: {
+              ...(maxQuestions === '' ? {} : { maxQuestions: Number(maxQuestions) }),
+              ...(maxRounds === '' ? {} : { maxRounds: Number(maxRounds) })
+            }
+          })
+    }
+  }
 
   function startSession(event: React.FormEvent): void {
     event.preventDefault()
-    if (!ready || busy || secretary === null) return
+    if (!ready || busy) return
     setBusy(true)
     window.api
-      .startSession({
-        project,
-        mode: 'greenfield',
-        goal: shared,
-        ...(files.length > 0 ? { files } : {}),
-        agents: agents.map(({ brand, name, choice, context, files }) => ({
-          brand,
-          name,
-          ...choice,
-          // What only this agent is told and given, when there is something.
-          ...(context.trim() === '' ? {} : { context }),
-          ...(files.length === 0 ? {} : { files })
-        })),
-        secretary: { brand: secretary.brand, ...secretary.choice },
-        ...(askFreely || (maxQuestions === '' && maxRounds === '')
-          ? {}
-          : {
-              limits: {
-                ...(maxQuestions === '' ? {} : { maxQuestions: Number(maxQuestions) }),
-                ...(maxRounds === '' ? {} : { maxRounds: Number(maxRounds) })
-              }
-            })
-      })
+      .startSession(startRequest())
       .then((result) =>
         'problems' in result
           ? showFailure('The session could not start', result.problems)
@@ -244,7 +288,7 @@ export function ProjectScreen({
               result.session,
               Object.fromEntries([
                 ...agents.map((agent) => [agent.brand, agent.catalog]),
-                [secretary.brand, secretary.catalog]
+                ...(free || secretary === null ? [] : [[secretary.brand, secretary.catalog]])
               ])
             )
       )
@@ -258,7 +302,7 @@ export function ProjectScreen({
     setBusy(true)
     window.api
       .projectContents(project.path)
-      .then((names) => (names.length === 0 ? openSessionForm() : setFound(names)))
+      .then((names) => (names.length === 0 ? openSessionForm('greenfield') : setFound(names)))
       .catch((error: unknown) => showFailure('The folder could not be read', [errorText(error)]))
       .finally(() => setBusy(false))
   }
@@ -268,7 +312,7 @@ export function ProjectScreen({
     setBusy(true)
     window.api
       .emptyProject(project.path)
-      .then(openSessionForm)
+      .then(() => openSessionForm('greenfield'))
       .catch((error: unknown) => showFailure('The folder could not be emptied', [errorText(error)]))
       .finally(() => {
         // The files on the left are read again: some may be gone all the same.
@@ -277,8 +321,9 @@ export function ProjectScreen({
       })
   }
 
-  function openSessionForm(): void {
+  function openSessionForm(chosen: SessionMode): void {
     // The cards look for the CLIs again, and the user adds the agents anew.
+    setMode(chosen)
     setAgents([])
     setSecretary(null)
     setSetting(true)
@@ -336,7 +381,12 @@ export function ProjectScreen({
                 />
               </div>
               <div className="shrink-0">
-                <ModeChoice busy={busy} onGreenfield={chooseGreenfield} />
+                <ModeChoice
+                  busy={busy}
+                  onGreenfield={chooseGreenfield}
+                  // A free session works in the folder as it is: nothing is asked of it.
+                  onFree={() => openSessionForm('free')}
+                />
               </div>
             </div>
           </div>
@@ -350,89 +400,97 @@ export function ProjectScreen({
         hidden={!setting}
         onSubmit={startSession}
       >
-        <Card>
-          <CardHeader>
-            <CardTitle>Idea</CardTitle>
-            <CardDescription>
-              Every agent sees this text and the files with it. Give as much or as little as you
-              know: the agents ask what only you can say, and the session ends with a plan of the
-              project.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <div className="flex flex-col gap-2">
-              <Label htmlFor={`${id}-shared`}>What you want</Label>
-              <FileDrop who="every agent" files={files} onChange={setFiles}>
-                <Textarea
-                  id={`${id}-shared`}
-                  className="max-h-80"
-                  required
-                  value={shared}
-                  onChange={(event) => setShared(event.target.value)}
-                  placeholder="Describe what you want. Name a technology or a rule only if you want to fix it."
-                />
-              </FileDrop>
-            </div>
-          </CardContent>
-        </Card>
+        {/* A free session starts from no idea and has no rounds of questions. */}
+        {!free && (
+          <>
+            <Card>
+              <CardHeader>
+                <CardTitle>Idea</CardTitle>
+                <CardDescription>
+                  Every agent sees this text and the files with it. Give as much or as little as you
+                  know: the agents ask what only you can say, and the session ends with a plan of
+                  the project.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor={`${id}-shared`}>What you want</Label>
+                  <FileDrop who="every agent" files={files} onChange={setFiles}>
+                    <Textarea
+                      id={`${id}-shared`}
+                      className="max-h-80"
+                      required
+                      value={shared}
+                      onChange={(event) => setShared(event.target.value)}
+                      placeholder="Describe what you want. Name a technology or a rule only if you want to fix it."
+                    />
+                  </FileDrop>
+                </div>
+              </CardContent>
+            </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Questions</CardTitle>
-            <CardDescription>
-              The agents ask you what only you can say, round after round.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-2">
-            <div className="flex items-center gap-2 sm:col-span-2">
-              <Checkbox
-                id={`${id}-ask-freely`}
-                checked={askFreely}
-                onCheckedChange={(checked) => setAskFreely(checked === true)}
-              />
-              <Label htmlFor={`${id}-ask-freely`}>Feel free to ask</Label>
-              <span className="text-sm text-muted-foreground">
-                No limit on the questions or on the rounds.
-              </span>
-            </div>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor={`${id}-max-questions`}>Questions per agent in a round, at most</Label>
-              <Input
-                id={`${id}-max-questions`}
-                type="number"
-                inputMode="numeric"
-                min={1}
-                step={1}
-                placeholder="No limit"
-                disabled={askFreely}
-                value={askFreely ? '' : maxQuestions}
-                onChange={(event) => setMaxQuestions(event.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor={`${id}-max-rounds`}>Rounds of questions</Label>
-              <Input
-                id={`${id}-max-rounds`}
-                type="number"
-                inputMode="numeric"
-                min={1}
-                step={1}
-                placeholder="No limit"
-                disabled={askFreely}
-                value={askFreely ? '' : maxRounds}
-                onChange={(event) => setMaxRounds(event.target.value)}
-              />
-            </div>
-          </CardContent>
-        </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>Questions</CardTitle>
+                <CardDescription>
+                  The agents ask you what only you can say, round after round.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="grid gap-4 sm:grid-cols-2">
+                <div className="flex items-center gap-2 sm:col-span-2">
+                  <Checkbox
+                    id={`${id}-ask-freely`}
+                    checked={askFreely}
+                    onCheckedChange={(checked) => setAskFreely(checked === true)}
+                  />
+                  <Label htmlFor={`${id}-ask-freely`}>Feel free to ask</Label>
+                  <span className="text-sm text-muted-foreground">
+                    No limit on the questions or on the rounds.
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor={`${id}-max-questions`}>
+                    Questions per agent in a round, at most
+                  </Label>
+                  <Input
+                    id={`${id}-max-questions`}
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    step={1}
+                    placeholder="No limit"
+                    disabled={askFreely}
+                    value={askFreely ? '' : maxQuestions}
+                    onChange={(event) => setMaxQuestions(event.target.value)}
+                  />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor={`${id}-max-rounds`}>Rounds of questions</Label>
+                  <Input
+                    id={`${id}-max-rounds`}
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    step={1}
+                    placeholder="No limit"
+                    disabled={askFreely}
+                    value={askFreely ? '' : maxRounds}
+                    onChange={(event) => setMaxRounds(event.target.value)}
+                  />
+                </div>
+              </CardContent>
+            </Card>
+          </>
+        )}
 
         {/* Mounted each time the form opens: the agents are looked for anew. */}
         {setting && (
           <AgentCards
+            // The cards of another mode are other cards: a free session has no secretary.
+            key={mode}
             agents={agents}
             setAgents={setAgents}
-            secretary={secretary}
-            setSecretary={setSecretary}
+            {...(free ? {} : { secretary, setSecretary })}
           />
         )}
       </form>

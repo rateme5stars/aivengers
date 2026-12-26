@@ -6,11 +6,14 @@ import {
   API_METHODS,
   channelOf,
   QNA_CHANNEL,
+  ROOM_CHANNEL,
   SNAPSHOT_CHANNEL,
   type AgentView,
   type AnsweredQuestion,
   type Api,
+  type Note,
   type QnaState,
+  type RoomState,
   type Session,
   type SessionSnapshot,
   type StartRequest
@@ -20,7 +23,8 @@ import { readCatalog } from './agents/catalog/catalog'
 import { sandboxTool } from './fence/machine'
 import { emptyFolder, folderContents, listFolder, neverEmptied } from './folders'
 import { GreenfieldDiscuss } from './modes/greenfield-discuss/greenfield-discuss'
-import type { Mode, SessionBrief } from './modes/mode'
+import { Free, type KeptRoom } from './modes/free/free'
+import { isQnaMode, type Mode, type SessionBrief } from './modes/mode'
 import { Orchestrator } from './orchestrator/orchestrator'
 import { forgetConversation } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
@@ -60,6 +64,13 @@ function publishQna(session: string, state: QnaState): void {
   }
 }
 
+/** Tells the window what changed in the room of a free session. */
+function publishRoom(session: string, state: RoomState): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send(ROOM_CHANNEL, session, state)
+  }
+}
+
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
@@ -89,6 +100,11 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     const live = lives.get(id)
     if (live === undefined) throw new Error('This session is not running.')
     return live
+  }
+  /** The room of a running session. Throws when it is no free session. */
+  const roomOf = (live: Running): Free => {
+    if (!(live.mode instanceof Free)) throw new Error('This session has no room.')
+    return live.mode
   }
 
   /** Where each agent's own files are in a session, by the name of the agent. */
@@ -154,7 +170,9 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     session: Session,
     kept?: Record<string, AgentView>,
     keptRounds?: AnsweredQuestion[][],
-    keptQna?: QnaState
+    keptQna?: QnaState,
+    keptNotes?: Note[],
+    keptRoom?: KeptRoom
   ): Running {
     for (const [id, live] of [...lives]) {
       if (id === session.id || live.session.project.path === session.project.path) end(id)
@@ -166,22 +184,43 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         session,
         agents: snapshot.agents,
         answeredRounds: whiteboard.readAnsweredRounds(),
-        qna: withoutSecretaryAtWork(mode.qnaState()),
+        ...(whiteboard.readNotes().length === 0 ? {} : { notes: whiteboard.readNotes() }),
+        ...(isQnaMode(mode) ? { qna: withoutSecretaryAtWork(mode.qnaState()) } : {}),
+        ...(mode instanceof Free
+          ? {
+              room: {
+                entries: mode.roomState().entries,
+                helpRequests: mode.roomState().helpRequests
+              }
+            }
+          : {}),
         updatedAt: new Date().toISOString()
       })
     }
-    // Greenfield Discuss is the only mode for now: it says what the fence lets the agents do, and what is said.
-    const whiteboard: Whiteboard = new Whiteboard(session.goal, keptRounds, () =>
-      keep(run.snapshot())
+    const whiteboard: Whiteboard = new Whiteboard(
+      session.goal,
+      keptRounds,
+      () => keep(run.snapshot()),
+      keptNotes
     )
-    const mode: GreenfieldDiscuss = new GreenfieldDiscuss({
-      agents: session.agents.map((agent) => agent.name),
-      whiteboard,
-      sharedFiles: briefOf(session).sharedFiles ?? [],
-      ...(session.limits === undefined ? {} : { limits: session.limits }),
-      ...(session.secretary === undefined ? {} : { secretary: session.secretary.name }),
-      ...(keptQna === undefined ? {} : { kept: keptQna })
-    })
+    // The mode says what the fence lets the agents do, and what is said. A session kept
+    // before the app had modes is a Greenfield Discuss one.
+    const mode: Mode =
+      session.mode === 'free'
+        ? new Free({
+            agents: session.agents.map((agent) => agent.name),
+            whiteboard,
+            readAgentWork: (agent) => run.readAgentWork(agent),
+            ...(keptRoom === undefined ? {} : { kept: keptRoom })
+          })
+        : new GreenfieldDiscuss({
+            agents: session.agents.map((agent) => agent.name),
+            whiteboard,
+            sharedFiles: briefOf(session).sharedFiles ?? [],
+            ...(session.limits === undefined ? {} : { limits: session.limits }),
+            ...(session.secretary === undefined ? {} : { secretary: session.secretary.name }),
+            ...(keptQna === undefined ? {} : { kept: keptQna })
+          })
     const run: LiveSession = new LiveSession(
       session,
       (snapshot) => {
@@ -205,7 +244,8 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       run,
       lead: new Orchestrator(run, mode, () => {
         // What an agent handed in, a list that waits, what the user wrote: shown and kept.
-        publishQna(session.id, mode.qnaState())
+        if (isQnaMode(mode)) publishQna(session.id, mode.qnaState())
+        if (mode instanceof Free) publishRoom(session.id, mode.roomState())
         keep(run.snapshot())
       })
     }
@@ -350,17 +390,50 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       running(session).run.answerPermission(agent, id, allow),
     sessionSnapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
     sessionWhiteboard: async (session) => lives.get(session)?.whiteboard.readAsView() ?? null,
-    sessionQna: async (session) => lives.get(session)?.mode.qnaState() ?? null,
+    async sessionQna(session) {
+      const mode = lives.get(session)?.mode
+      return mode !== undefined && isQnaMode(mode) ? mode.qnaState() : null
+    },
     mergeQuestions: async (session) => running(session).lead.sendMergeRequest(),
     decideQuestions: async (session, questions, answers) =>
       running(session).lead.sendDecideRequest(questions, answers),
-    keepDraftAnswers: async (session, answers) =>
-      lives.get(session)?.mode.keepDraftAnswers(answers),
+    async keepDraftAnswers(session, answers) {
+      const mode = lives.get(session)?.mode
+      if (mode !== undefined && isQnaMode(mode)) mode.keepDraftAnswers(answers)
+    },
     answerQuestions: async (session, answers) => running(session).lead.sendUserAnswers(answers),
     reviewAnswerChanges: async (session, changes) =>
       running(session).lead.sendChangeRequest(changes),
     saveAnswerChanges: async (session) => running(session).lead.sendSaveRequest(),
     dropAnswerChanges: async (session) => running(session).lead.dropAnswerChanges(),
+    async sessionRoom(session) {
+      const mode = lives.get(session)?.mode
+      return mode instanceof Free ? mode.roomState() : null
+    },
+    async sendRoomMessage(session, agents, text) {
+      const live = running(session)
+      const room = roomOf(live)
+      // An agent in a turn takes no message: the user is told before anything is said.
+      const busy = live.lead.listAgentsInTurn().filter((agent) => agents.includes(agent))
+      if (busy.length > 0) {
+        throw new Error(
+          `${busy.join(', ')} ${busy.length === 1 ? 'is' : 'are'} in a turn: wait, or send to the others.`
+        )
+      }
+      live.lead.sendModeMessages(room.messagesAfterRoomMessage(agents, text))
+    },
+    async answerHelpRequest(session, id, passOn) {
+      const live = running(session)
+      live.lead.sendModeMessages(roomOf(live).messagesAfterHelpAnswer(id, passOn))
+    },
+    async writeNote(session, text) {
+      const live = running(session)
+      live.lead.sendModeMessages(roomOf(live).messagesAfterUserNote(text))
+    },
+    async removeNote(session, note) {
+      const live = running(session)
+      live.lead.sendModeMessages(roomOf(live).messagesAfterNoteRemoval(note))
+    },
     closeSession: async (session) => end(session),
     listSessions: (project) => store.listSessions(project),
     async openSession(id) {
@@ -388,7 +461,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
                 ...(old.draftAnswers === undefined ? {} : { draftAnswers: old.draftAnswers })
               }
             })
-      begin(saved.session, saved.agents, saved.answeredRounds, keptQna)
+      begin(saved.session, saved.agents, saved.answeredRounds, keptQna, saved.notes, saved.room)
       return saved.session
     },
     async renameSession(id, title) {

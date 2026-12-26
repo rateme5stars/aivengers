@@ -1,30 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
-import { CircleHelp, ClipboardList, LoaderCircle, MessagesSquare, Square } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { CircleHelp, ClipboardList, MessagesSquare } from 'lucide-react'
 import { toast } from 'sonner'
-import type { AgentCatalog, QnaState, Session, SessionSnapshot, WhiteboardView } from '@shared/api'
-import { AgentLogo } from '@/components/agent-logo'
+import type { AgentCatalog, QnaState, Session, WhiteboardView } from '@shared/api'
 import { AgentChat } from '@/components/session/agent-chat'
 import { ConflictsDialog } from '@/components/session/conflicts-dialog'
 import { Discussion } from '@/components/session/discussion'
 import { PermissionDialog } from '@/components/session/permission-dialog'
 import { QuestionsPanel } from '@/components/session/questions-panel'
 import { RoundStatus } from '@/components/session/round-status'
+import { SessionSidebar } from '@/components/session/session-sidebar'
 import { WhiteboardPanel } from '@/components/session/whiteboard-panel'
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuBadge,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-  SidebarTrigger
-} from '@/components/ui/sidebar'
-import { agentColor } from '@/lib/agents'
+import { SidebarProvider } from '@/components/ui/sidebar'
+import { useCatalogs } from '@/hooks/use-catalogs'
 import { errorText } from '@/lib/errors'
+import { initialSnapshot, newerSnapshot } from '@/lib/snapshots'
 
 const PANEL = 'mt-0 flex min-h-0 min-w-0 flex-1 flex-col'
 
@@ -40,91 +29,6 @@ const listKey = (qna: QnaState | null): string =>
 const DRAFT_WAIT_MS = 400
 /** The view of the whiteboard, named the same way. */
 const WHITEBOARD_TAB = ' whiteboard'
-
-/** The foot of the sidebar: the button that closes the session. */
-function SessionFooter({ onClose }: { onClose: () => void }): React.JSX.Element {
-  return (
-    <SidebarFooter className="border-t">
-      <SidebarMenu>
-        <SidebarMenuItem>
-          <SidebarMenuButton tooltip="Close session" onClick={onClose}>
-            <Square />
-            <span>Close session</span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      </SidebarMenu>
-    </SidebarFooter>
-  )
-}
-
-/** Before the first news of the main process: every agent waits, with what was chosen for it. */
-function initialSnapshot(session: Session): SessionSnapshot {
-  return {
-    session: session.id,
-    version: 0,
-    agents: Object.fromEntries(
-      session.agents.map(({ name, model, effort, mode }) => [
-        name,
-        { status: 'waiting', activity: [], setting: { model, effort, mode } }
-      ])
-    )
-  }
-}
-
-/**
- * Of two snapshots, the newer: they may come out of order. A snapshot of
- * another session that runs at the same time is not this one's.
- */
-const newerSnapshot = (now: SessionSnapshot, next: SessionSnapshot | null): SessionSnapshot =>
-  next !== null && next.session === now.session && next.version >= now.version ? next : now
-
-/**
- * What the CLI of each agent offers, asked again after each turn that ends:
- * a turn uses some of the plan.
- */
-function useCatalogs(
-  first: Record<string, AgentCatalog>,
-  session: Session,
-  snapshot: SessionSnapshot
-): Record<string, AgentCatalog> {
-  const [catalogs, setCatalogs] = useState(first)
-  // The turns each CLI has ended, as "claude:2 agy:0": it changes when one more ends.
-  const all = [...session.agents, ...(session.secretary === undefined ? [] : [session.secretary])]
-  const ended = [...new Set(all.map((agent) => agent.brand))]
-    .map((brand) => {
-      const turns = all
-        .filter((agent) => agent.brand === brand)
-        .flatMap((agent) => snapshot.agents[agent.name]?.activity ?? [])
-        .filter((entry) => entry.kind === 'turn_end').length
-      return `${brand}:${turns}`
-    })
-    .join(' ')
-  /**
-   * What `ended` was when the CLIs were last asked. A CLI the form did not
-   * read, as when a kept session opens again, is asked at once.
-   */
-  const asked = useRef(
-    ended
-      .split(' ')
-      .map((pair) => (pair.split(':')[0] in first ? pair : `${pair.split(':')[0]}:unread`))
-      .join(' ')
-  )
-  useEffect(() => {
-    const before = new Map(
-      asked.current.split(' ').map((pair) => pair.split(':') as [string, string])
-    )
-    asked.current = ended
-    for (const [brand, turns] of ended.split(' ').map((pair) => pair.split(':'))) {
-      if (before.get(brand) === turns) continue
-      window.api
-        .readCatalog(brand)
-        .then((catalog) => setCatalogs((now) => ({ ...now, [brand]: catalog })))
-        // The plan limits are an extra: without new ones the old ones stay.
-        .catch(() => undefined)
-    }
-  }, [ended])
-  return catalogs
-}
 
 /**
  * A session: the discussion, with the goal as the user's first message, and
@@ -316,88 +220,33 @@ export function SessionScreen({
         className="relative min-h-0 flex-1"
         style={{ '--sidebar-width': '14rem' } as React.CSSProperties}
       >
-        {/* The sidebar fills this row, under the status bar, and not the window. */}
-        <Sidebar collapsible="icon" className="absolute h-full">
-          <SidebarHeader>
-            <SidebarTrigger aria-label="Collapse or expand the sidebar" />
-          </SidebarHeader>
-          <SidebarContent>
-            <SidebarGroup>
-              <nav aria-label="Session views">
-                <SidebarMenu>
-                  <SidebarMenuItem>
-                    <SidebarMenuButton
-                      tooltip="Discussion"
-                      isActive={tab === 'discussion'}
-                      aria-current={tab === 'discussion' ? 'page' : undefined}
-                      onClick={() => setTab('discussion')}
-                    >
-                      <MessagesSquare />
-                      <span>Discussion</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                  <SidebarMenuItem>
-                    <SidebarMenuButton
-                      tooltip="Whiteboard"
-                      isActive={onBoard}
-                      aria-current={onBoard ? 'page' : undefined}
-                      onClick={() => setTab(WHITEBOARD_TAB)}
-                    >
-                      <ClipboardList />
-                      <span>Whiteboard</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                  {qna !== null && (
-                    <SidebarMenuItem>
-                      <SidebarMenuButton
-                        tooltip="Questions for you"
-                        isActive={tab === QUESTIONS_TAB}
-                        aria-current={tab === QUESTIONS_TAB ? 'page' : undefined}
-                        onClick={() => setTab(QUESTIONS_TAB)}
-                      >
-                        <CircleHelp />
-                        <span>Questions</span>
-                      </SidebarMenuButton>
-                      {questions !== null && (
-                        <SidebarMenuBadge>{questions.questions.length}</SidebarMenuBadge>
-                      )}
-                    </SidebarMenuItem>
-                  )}
-                  {inSight.map((agent) => {
-                    const status = snapshot.agents[agent.name]?.status ?? 'waiting'
-                    return (
-                      <SidebarMenuItem key={agent.name}>
-                        <SidebarMenuButton
-                          tooltip={agent.name}
-                          isActive={tab === agent.name}
-                          aria-current={tab === agent.name ? 'page' : undefined}
-                          onClick={() => setTab(agent.name)}
-                        >
-                          {status === 'working' ? (
-                            <LoaderCircle
-                              className="animate-spin motion-reduce:animate-none"
-                              style={{ color: agentColor(agent.brand) }}
-                            />
-                          ) : (
-                            <AgentLogo
-                              agent={agent.brand}
-                              style={{ color: agentColor(agent.brand) }}
-                            />
-                          )}
-                          <span>{agent.name}</span>
-                        </SidebarMenuButton>
-                        <SidebarMenuBadge className="font-normal text-muted-foreground">
-                          {status}
-                        </SidebarMenuBadge>
-                      </SidebarMenuItem>
-                    )
-                  })}
-                </SidebarMenu>
-              </nav>
-            </SidebarGroup>
-          </SidebarContent>
-          <SessionFooter onClose={closeSession} />
-        </Sidebar>
+        <SessionSidebar
+          views={[
+            { key: 'discussion', label: 'Discussion', tooltip: 'Discussion', icon: MessagesSquare },
+            {
+              key: WHITEBOARD_TAB,
+              label: 'Whiteboard',
+              tooltip: 'Whiteboard',
+              icon: ClipboardList
+            },
+            ...(qna === null
+              ? []
+              : [
+                  {
+                    key: QUESTIONS_TAB,
+                    label: 'Questions',
+                    tooltip: 'Questions for you',
+                    icon: CircleHelp,
+                    ...(questions === null ? {} : { badge: questions.questions.length })
+                  }
+                ])
+          ]}
+          agents={inSight}
+          snapshot={snapshot}
+          tab={tab}
+          onTab={setTab}
+          onClose={closeSession}
+        />
 
         <main className={PANEL}>
           {tab === QUESTIONS_TAB && qna !== null && questions === null ? (

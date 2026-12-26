@@ -29,6 +29,8 @@ export interface FolderEntry {
   /** From the project folder, with "/" between the names. */
   path: string
   dir: boolean
+  /** Set for a file whose name says it holds a secret, such as ".env": the fence closes it to the agents. */
+  secret?: true
 }
 
 /** An agent the app can drive, through its CLI. */
@@ -98,6 +100,8 @@ export interface AgentCatalog {
 
 /** The fewest agents a session runs with: the agents work together, so one is not enough. */
 export const MIN_AGENTS = 2
+/** A free session runs with one agent alone, as a CLI in a terminal does. */
+export const MIN_AGENTS_FREE = 1
 
 /**
  * One agent of a session, as the user set it up. Several agents may run on
@@ -135,22 +139,23 @@ export type AgentChange = Pick<AgentSetting, 'model' | 'effort' | 'mode'>
 
 /**
  * How a session works. Greenfield: the project starts from an empty folder,
- * and the agents write its plan from the idea of the user.
+ * and the agents write its plan from the idea of the user. Free: no workflow;
+ * the agents know of each other and do what the user tells them, as in a terminal.
  */
-export type SessionMode = 'greenfield'
+export type SessionMode = 'greenfield' | 'free'
 
 /** What the form sends when the user presses Start session. */
 export interface StartRequest {
   project: Project
   mode: SessionMode
-  /** What the user wants, as typed. */
+  /** What the user wants, as typed. Empty in a free session: the user says it in the room. */
   goal: string
   /** The files every agent gets with the goal, where they are on this computer. */
   files?: string[]
   /** The agents, with what the user chose for each. */
   agents: AgentSetting[]
-  /** The secretary: every session has one. */
-  secretary: SecretarySetting
+  /** The secretary: every session has one, except a free session, which has none. */
+  secretary?: SecretarySetting
   /** The limits on the questions of the agents, when the user set some. */
   limits?: QuestionLimits
 }
@@ -384,13 +389,58 @@ export interface AnsweredQuestion {
   before?: string
 }
 
+/** A note on the whiteboard: the user or an agent wrote it for everyone to read. */
+export interface Note {
+  /** Its number on the whiteboard, from 1: a note that is removed leaves its number unused. */
+  number: number
+  /** Who wrote it: the name of an agent, or USER_NAME. */
+  by: string
+  text: string
+}
+
+/** What the user is called where the user and the agents are named side by side. */
+export const USER_NAME = 'You'
+
 /** What is on the whiteboard of a session, as the window shows it. */
 export interface WhiteboardView {
   /** What the user wants, as typed when the session started. */
   goal: string
   /** The questions the user answered, round by round, the first round first. */
   rounds: AnsweredQuestion[][]
+  /** The notes, the oldest first; absent in a session without any. */
+  notes?: Note[]
 }
+
+/** One thing said in the room of a free session. */
+export type RoomEntry =
+  /** What the user told agents, with the names of those that got it. */
+  | { kind: 'user'; to: string[]; text: string; time: string }
+  /** All an agent wrote in a turn that ended. */
+  | { kind: 'agent'; by: string; text: string; time: string }
+
+/** What one agent asks another to do, in a free session: it goes on only when the user passes it on. */
+export interface HelpRequest {
+  id: string
+  /** The agent that asks. */
+  from: string
+  /** The agent that is asked. */
+  to: string
+  text: string
+  /** Set once the user passed it on, while the agent that is asked works on it. */
+  passedOn?: true
+}
+
+/** The room of a free session: what was said in it, and what waits for the user. */
+export interface RoomState {
+  entries: RoomEntry[]
+  /** The help requests that wait for the user, or for the agent they went to, the oldest first. */
+  helpRequests: HelpRequest[]
+  /** The notes on the whiteboard, the oldest first. */
+  notes: Note[]
+}
+
+/** The channel on which the main process says what changed in the room of a free session. */
+export const ROOM_CHANNEL = 'session:room'
 
 /** The channel on which the main process says where the questions of the agents are. */
 export const QNA_CHANNEL = 'session:qna'
@@ -407,6 +457,8 @@ export interface ApiEvents {
    * agent handed some in, the secretary merges, a list waits. Returns how to stop.
    */
   onQna(listener: (session: string, state: QnaState) => void): () => void
+  /** Calls `listener` when the room of a free session changes. Returns how to stop. */
+  onRoom(listener: (session: string, state: RoomState) => void): () => void
 }
 
 /** What the bridge answers itself, without asking the main process. */
@@ -518,6 +570,27 @@ export interface Api {
   saveAnswerChanges(session: string): Promise<void>
   /** Drops the changes that wait: the whiteboard stays as it is. */
   dropAnswerChanges(session: string): Promise<void>
+  /** The room of a running free session; null when it does not run, or is no free session. */
+  sessionRoom(session: string): Promise<RoomState | null>
+  /**
+   * Tells agents of a free session something, by their names: each answers
+   * in a turn of its own, and is told who else got it. Refused when one of
+   * them is in a turn.
+   */
+  sendRoomMessage(session: string, agents: string[], text: string): Promise<void>
+  /**
+   * Passes a help request on to the agent it is for, or declines it: the
+   * agent that asked is told either way. Passing on is refused while the
+   * agent that is asked is in a turn.
+   */
+  answerHelpRequest(session: string, id: string, passOn: boolean): Promise<void>
+  /**
+   * Writes a note of the user on the whiteboard of a free session. Every
+   * agent is told to read the whiteboard again: at once, or when its turn is over.
+   */
+  writeNote(session: string, text: string): Promise<void>
+  /** Removes a note from the whiteboard of a free session, by its number; every agent is told as for a new note. */
+  removeNote(session: string, note: number): Promise<void>
   /** Ends a running session: the CLI of every agent stops. The session is kept. */
   closeSession(session: string): Promise<void>
   /** The kept sessions of a project, the most recent first. */
@@ -568,6 +641,11 @@ const METHODS: Record<keyof Api, true> = {
   reviewAnswerChanges: true,
   saveAnswerChanges: true,
   dropAnswerChanges: true,
+  sessionRoom: true,
+  sendRoomMessage: true,
+  answerHelpRequest: true,
+  writeNote: true,
+  removeNote: true,
   closeSession: true,
   listSessions: true,
   openSession: true,
