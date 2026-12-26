@@ -11,7 +11,7 @@ import { AGENTS, locateAgents } from '../agents/agents'
 import { posix } from 'path'
 import { fenceNote, fenceRules, pathRuleText } from '../fence/explain'
 import { buildFence, thisMachine, NEEDS, sandboxTool } from '../fence/machine'
-import type { Fence, ModeFence } from '../fence/rules'
+import type { Fence } from '../fence/rules'
 import { appTools, type AgentTool, type AppTools, type ToolsEndpoint } from '../tools/server'
 import type { AgentRoad, Listener } from './agent'
 import { openAgy } from './agy'
@@ -88,12 +88,9 @@ export function withGivenFolders(
  * the user closed, as they are when it starts, and `givenOf` the folders of
  * the files the user gave the agent, which it reads. A new conversation
  * inside the fence starts with the note of the fence; one that goes on has
- * it already. `modeFence` is the part of the fence the mode of the session
- * chooses, such as whether the agents change the files of the project.
- * `toolsOf` gives the tools only that agent has, beside the rules.
+ * it already. `toolsOf` gives the tools only that agent has, beside the rules.
  */
 export function roadOpener(
-  modeFence: ModeFence,
   closedOf: () => Promise<ClosedPath[]> = async () => [],
   givenOf: (agent: SessionAgent) => string[] = () => [],
   toolsOf: (agent: SessionAgent) => AgentTool[] = () => []
@@ -103,18 +100,13 @@ export function roadOpener(
       agent,
       cwd,
       listen,
-      modeFence,
       closedOf,
       givenOf,
       toolsOf,
       resume
     )
     if (fence === undefined) return road
-    return withFirstNote(
-      road,
-      resume === undefined ? fenceNote(fence) : undefined,
-      tools?.closeEndpoint
-    )
+    return withFirstNote(road, resume === undefined ? fenceNote() : undefined, tools?.closeEndpoint)
   }
 }
 
@@ -123,7 +115,6 @@ async function openAgentCli(
   agent: SessionAgent,
   cwd: string,
   listen: Listener,
-  modeFence: ModeFence,
   closedOf: () => Promise<ClosedPath[]>,
   givenOf: (agent: SessionAgent) => string[],
   toolsOf: (agent: SessionAgent) => AgentTool[],
@@ -140,10 +131,10 @@ async function openAgentCli(
     needs === undefined || sandboxTool() === undefined
       ? undefined
       : withGivenFolders(
-          buildFence(cwd, await closedOf(), needs, [located.file], located.env, modeFence),
+          buildFence(cwd, await closedOf(), needs, [located.file], located.env),
           given
         )
-  // Inside the fence, the agent can ask the app for its rules, and has the tools of its role.
+  // Inside the fence, the agent can ask the app for its rules, and has the tools the mode gives it.
   const tools = fence === undefined ? undefined : await fenceTools(fence, appTools, toolsOf(agent))
   const ways = {
     listen,
@@ -249,13 +240,7 @@ export class LiveSession {
     private readonly open: Opener,
     kept: Record<string, AgentView> = {}
   ) {
-    // The secretary is seen only once it has started: a new session shows the agents alone.
-    const secretary = session.secretary
-    const known = [
-      ...session.agents,
-      ...(secretary !== undefined && kept[secretary.name] !== undefined ? [secretary] : [])
-    ]
-    for (const { name, model, effort, mode } of known) {
+    for (const { name, model, effort, mode } of session.agents) {
       const view = kept[name]
       if (view === undefined) {
         this.views[name] = { status: 'waiting', activity: [], setting: { model, effort, mode } }
@@ -281,8 +266,6 @@ export class LiveSession {
    */
   readLastTurnReply(name: string): string {
     const view = this.views[name]
-    // The secretary has written nothing before it started.
-    if (view === undefined && name === this.session.secretary?.name) return ''
     if (view === undefined) throw new Error(`No agent of the session is called ${name}.`)
     const lastSent = view.activity.findLastIndex((entry) => entry.kind === 'sent')
     return view.activity
@@ -307,11 +290,6 @@ export class LiveSession {
     }
   }
 
-  /** The names of the agents of the session, in their order: those that discuss, without the secretary. */
-  listAgentNames(): string[] {
-    return this.session.agents.map((agent) => agent.name)
-  }
-
   /** Tells the window of a change. */
   private publishChange(): void {
     this.version += 1
@@ -325,12 +303,6 @@ export class LiveSession {
       sendMessage: (text) => {
         this.findAgent(name)
         if (text.trim() === '') throw new Error('The message is empty.')
-        // The secretary comes into sight with its first message.
-        this.views[name] ??= {
-          status: 'waiting',
-          activity: [],
-          setting: { model: agent.model, effort: agent.effort, mode: agent.mode }
-        }
         if (this.views[name].status === 'working') {
           throw new Error(`${name} is still working on its turn.`)
         }
@@ -432,9 +404,7 @@ export class LiveSession {
 
   private findAgent(name: string): SessionAgent {
     if (this.closed) throw new Error('The session is closed.')
-    const { agents, secretary } = this.session
-    const agent =
-      agents.find((one) => one.name === name) ?? (secretary?.name === name ? secretary : undefined)
+    const agent = this.session.agents.find((one) => one.name === name)
     if (agent === undefined) throw new Error(`No agent of the session is called ${name}.`)
     return agent
   }

@@ -1,16 +1,16 @@
 import { readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { expect, test } from '@playwright/test'
-import { FAKE_AGY_FIELDS, installFakeAgy, launch, makeHome } from './app'
+import { addFakeAgents, installFakeAgy, launch, makeHome } from './app'
 
-// A free session: no workflow. Two of the fake agy know of each other, do
+// A session: no workflow. Two of the fake agy know of each other, do
 // what the user tells them in the room, and work on the folder as it is.
 
-test('a free session: the room, a help request the user passes on, the notes, and files the agents change', async () => {
+test('a session: the room, a help request the user passes on, the notes, and files the agents change', async () => {
   test.setTimeout(120_000)
   const home = await makeHome()
   const project = await home.folder('tea-shop')
-  // The folder holds something: a free session takes it as it is.
+  // The folder holds something: a session takes it as it is.
   await writeFile(join(project, 'keep.txt'), 'kept')
   const agy = await installFakeAgy(home)
   const env = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: home.root, SHELL: '/bin/sh' }
@@ -18,28 +18,14 @@ test('a free session: the room, a help request the user passes on, the notes, an
   try {
     const page = await app.firstWindow()
     await page.getByRole('button', { name: 'Choose folder…' }).click()
-    await page.getByRole('button', { name: 'Free' }).click()
 
-    // 1. The form asks for agents only: no idea, no secretary, no limits; one agent is enough.
-    await expect(page.getByRole('textbox', { name: 'What you want' })).toHaveCount(0)
-    await expect(page.getByRole('region', { name: 'Secretary' })).toHaveCount(0)
-    await expect(page.getByText('Add an agent or more.')).toBeVisible()
-    const add = page.getByRole('button', { name: 'Add Agent for Antigravity' })
-    await add.click()
-    await add.click()
-    const team = page.getByRole('list', { name: 'Agents of the session' })
-    for (const index of [0, 1]) {
-      const row = team.getByRole('listitem').nth(index)
-      for (const [field, option] of FAKE_AGY_FIELDS) {
-        await row.getByRole('combobox', { name: field }).click()
-        await page.getByRole('option', { name: option, exact: true }).click()
-      }
-    }
+    // 1. The form asks for agents only; one is enough.
+    await addFakeAgents(page)
     await page.getByRole('button', { name: 'Start session' }).click()
 
     // 2. Each agent is told of the other, and what each wrote shows in the room.
     const room = page.getByRole('log', { name: 'Room' })
-    await expect(room.getByText('Hello, I read your goal.')).toHaveCount(2)
+    await expect(room.getByText('Hello, I read your brief.')).toHaveCount(2)
     expect(await readFile(join(project, 'keep.txt'), 'utf8')).toBe('kept')
 
     // 3. A message to every agent: each is told who got it, and each leaves a note.

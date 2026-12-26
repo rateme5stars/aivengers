@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/sidebar'
 import { agentColor } from '@/lib/agents'
 
-/** A view of the session that is no agent's own side: the discussion, the whiteboard… */
+/** A view of the session that is no agent's own side: the room, the whiteboard… */
 export interface SessionView {
   /** What the screen calls it; no agent has this name. */
   key: string

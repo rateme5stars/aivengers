@@ -91,8 +91,8 @@ export function ProjectsScreen({
         <CardHeader>
           <CardTitle>Open a project</CardTitle>
           <CardDescription>
-            Choose the folder the agents will work in. They discuss first and change no file until
-            you approve their plan.
+            Choose the folder the agents will work in. They read and change its files, except the
+            paths you close to them.
           </CardDescription>
         </CardHeader>
         <CardContent>

@@ -11,7 +11,7 @@ import { fenceTools, LiveSession, withFirstNote, withGivenFolders, type Opener }
 const SESSION: Session = {
   id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
   project: { name: 'my-site', path: '/work/my-site' },
-  goal: 'A shop that sells tea.',
+  mode: 'free',
   agents: [
     {
       brand: 'claude',
@@ -216,7 +216,6 @@ describe('LiveSession', () => {
     expect(session.readLastTurnReply('Planner')).toBe('Shops.')
     expect(session.readLastTurnReply('Critic')).toBe('')
     expect(() => session.readLastTurnReply('Nobody')).toThrow('No agent of the session')
-    expect(session.listAgentNames()).toEqual(['Planner', 'Critic'])
   })
 
   it('opens the agent in the project folder with its first message, and shows the turn', async () => {
@@ -458,7 +457,6 @@ describe('LiveSession', () => {
 describe('the note of the fence', () => {
   const fence: Fence = {
     project: '/Users/ann/shop',
-    readonly: true,
     closed: [],
     open: [],
     roots: ['/Users'],
@@ -468,11 +466,9 @@ describe('the note of the fence', () => {
   }
 
   it('tells the agent what the fence keeps it from, and why a write fails', () => {
-    const note = fenceNote(fence)
-    expect(note).toContain('The project is read-only for now')
-    expect(note).toContain('"Operation not permitted"')
+    const note = fenceNote()
     expect(note).toContain('.env files and keys')
-    expect(fenceNote({ ...fence, readonly: false })).not.toContain('read-only')
+    expect(note).toContain('only your own files and temporary folders can be written')
   })
 
   it('goes with the first message only, before the words of the user', async () => {

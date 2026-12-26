@@ -23,7 +23,7 @@ const WORKSPACE_TAB = ' workspace'
 const EMPTY_ROOM: RoomState = { entries: [], helpRequests: [], notes: [] }
 
 /**
- * A free session: the room, where the user tells the agents what to do and
+ * A session: the room, where the user tells the agents what to do and
  * reads what each wrote; the whiteboard of notes; and the side of each agent.
  */
 export function RoomScreen({

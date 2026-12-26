@@ -1,7 +1,7 @@
 import { access } from 'fs/promises'
 import { join } from 'path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { chooseSecretary, FAKE_AGY_FIELDS, installFakeAgy, launch, makeHome } from './app'
+import { addFakeAgents, installFakeAgy, launch, makeHome } from './app'
 
 // A whole session with agents that answer: two of the fake agy, which answers
 // from a script (fake-agy.js). Everything else is the app, as a user runs it.
@@ -39,37 +39,19 @@ test('the agents answer, ask permission, stop when told, and go on after a resta
   try {
     let page = await app.firstWindow()
     await page.getByRole('button', { name: 'Choose folder…' }).click()
-    await page.getByRole('button', { name: 'Greenfield' }).click()
-    await page.getByRole('textbox', { name: 'What you want' }).fill('A shop that sells tea.')
-    const add = page.getByRole('button', { name: 'Add Agent for Antigravity' })
-    await add.click()
-    await add.click()
-    // The fields list what the fake agy says it has.
-    const team = page.getByRole('list', { name: 'Agents of the session' })
-    for (const index of [0, 1]) {
-      const row = team.getByRole('listitem').nth(index)
-      for (const [field, option] of [
-        ['Model', 'Fake Model'],
-        ['Effort', 'low'],
-        ['Permission mode', 'accept-edits']
-      ]) {
-        await row.getByRole('combobox', { name: field }).click()
-        await page.getByRole('option', { name: option, exact: true }).click()
-      }
-    }
-    await chooseSecretary(page, 'Antigravity', FAKE_AGY_FIELDS)
+    await addFakeAgents(page)
     await page.getByRole('button', { name: 'Start session' }).click()
 
-    // 1. Each agent answers the goal, in a conversation of its own.
+    // 1. Each agent answers its brief, in a conversation of its own.
     for (const name of ['Antigravity 1', 'Antigravity 2']) {
-      await expect((await chat(page, name)).getByText('Hello, I read your goal.')).toBeVisible()
+      await expect((await chat(page, name)).getByText('Hello, I read your brief.')).toBeVisible()
     }
     const opened = (await agy.asked()).flatMap((line) => /^new (\S+)$/.exec(line)?.[1] ?? [])
     expect(new Set(opened).size).toBe(2)
     // Inside the app's fence, agy's own sandbox is off.
     if (process.platform === 'darwin') {
       expect(await agy.asked()).toContain('acp --settings {"enableTerminalSandbox":false}')
-      // Its first message tells it what the fence keeps it from, before the goal.
+      // Its first message tells it what the fence keeps it from, before the brief.
       const notes = (await agy.asked()).filter(
         (line) => line === 'prompt A note from AIvengers, the app you work in:'
       )
@@ -78,19 +60,16 @@ test('the agents answer, ask permission, stop when told, and go on after a resta
       expect((await agy.asked()).filter((line) => line === 'mcp aivengers http')).toHaveLength(2)
     }
 
-    // 2. What an agent asks permission for waits for the user: allowed, it runs. Inside the
-    // app's fence the project is read-only while the app writes the plans: nothing is made.
+    // 2. What an agent asks permission for waits for the user: allowed, it runs, and the
+    // file is made in the project.
     let log = await chat(page, 'Antigravity 1')
     await say(page, 'Antigravity 1', 'Ask my permission to make a file.')
     const asks = page.getByRole('alertdialog', { name: 'Antigravity 1 asks permission' })
     await expect(asks.getByLabel('The command')).toHaveText('touch a.txt')
     await asks.getByRole('button', { name: 'Allow' }).click()
-    const fenced = process.platform === 'darwin'
-    const allowed = fenced
-      ? 'Allowed: the fence kept me from making a.txt.'
-      : 'Allowed: I made a.txt.'
+    const allowed = 'Allowed: I made a.txt.'
     await expect(log.getByText(allowed)).toBeVisible()
-    expect(await exists(join(project, 'a.txt'))).toBe(!fenced)
+    expect(await exists(join(project, 'a.txt'))).toBe(true)
 
     // 3. Denied, it is not done.
     log = await chat(page, 'Antigravity 2')
@@ -120,7 +99,7 @@ test('the agents answer, ask permission, stop when told, and go on after a resta
     const kept = page.getByRole('list', { name: 'Sessions of this project' })
     await kept.getByRole('button', { name: 'Open' }).click()
     log = await chat(page, 'Antigravity 1')
-    for (const said of ['Hello, I read your goal.', allowed, 'You stopped this turn.']) {
+    for (const said of ['Hello, I read your brief.', allowed, 'You stopped this turn.']) {
       await expect(log.getByText(said)).toBeVisible()
     }
 
@@ -133,7 +112,7 @@ test('the agents answer, ask permission, stop when told, and go on after a resta
 
     // 7. Deleted, the session takes the conversations of its agents with it.
     await page.getByRole('button', { name: 'Close session' }).click()
-    await page.getByRole('button', { name: 'Delete the session A shop that sells tea.' }).click()
+    await page.getByRole('button', { name: 'Delete the session Free session' }).click()
     await page.getByRole('button', { name: 'Delete session' }).click()
     await expect(kept).toBeHidden()
     await expect

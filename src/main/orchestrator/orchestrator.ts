@@ -1,12 +1,4 @@
-import type { AnswerChange } from '../../shared/api'
-import {
-  isQnaMode,
-  type AgentExpectation,
-  type AgentMessage,
-  type Mode,
-  type QnaMode,
-  type SessionBrief
-} from '../modes/mode'
+import type { AgentExpectation, AgentMessage, Mode, SessionBrief } from '../modes/mode'
 import type { LiveSession, TurnEnd } from '../session/live'
 
 /**
@@ -16,11 +8,11 @@ import type { LiveSession, TurnEnd } from '../session/live'
  * answer, do not come here: they go through the LiveSession itself.
  *
  * What is said, to whom and when, the mode decides: the orchestrator asks the
- * mode when the session starts, when one agent ends its turn, and when no
- * agent is in a turn any more, and sends what the mode answers. It also
- * passes on what the user does, and what the mode says changed: what an
- * agent hands in with a tool of the app reaches the mode first, and the mode
- * tells the orchestrator, so that every event of the session goes through it.
+ * mode when the session starts and when one agent ends its turn, and sends
+ * what the mode answers. It also passes on what the user does, and what the
+ * mode says changed: what an agent hands in with a tool of the app reaches
+ * the mode first, and the mode tells the orchestrator, so that every event of
+ * the session goes through it.
  *
  * A message of the mode may say what the agent owes by the end of its turn.
  * When the turn ends well without it, the orchestrator reminds the agent
@@ -53,11 +45,6 @@ export class Orchestrator {
     })
   }
 
-  /** Whether any agent is in a turn now. */
-  isAnyAgentInTurn(): boolean {
-    return this.agentsInTurn.size > 0
-  }
-
   /**
    * Starts the session: sends the messages the mode starts with. Returns
    * once the messages are on their way.
@@ -66,18 +53,7 @@ export class Orchestrator {
     this.sendMessages(this.mode.messagesAtStart(brief))
   }
 
-  /**
-   * A message of the user to an agent: it answers in a turn of its own.
-   * Returns once the message is on its way.
-   */
-  sendUserMessage(agent: string, text: string): void {
-    this.startAgentTurn(agent, text)
-  }
-
-  /**
-   * Sends messages the mode made for something the user did, when no method
-   * here is for it: the mode of the session is asked by the one that knows it.
-   */
+  /** Sends the messages the mode made for something the user did. */
   sendModeMessages(messages: AgentMessage[]): void {
     this.sendMessages(messages)
   }
@@ -85,63 +61,6 @@ export class Orchestrator {
   /** The names of the agents that are in a turn now. */
   listAgentsInTurn(): string[] {
     return [...this.agentsInTurn]
-  }
-
-  /** The mode, when it has rounds of questions. Throws when it has none. */
-  private qnaMode(): QnaMode {
-    if (!isQnaMode(this.mode)) throw new Error('This session has no rounds of questions.')
-    return this.mode
-  }
-
-  /**
-   * The user asked for the questions handed in so far to be gathered into one
-   * list: the mode says what to send now. Agents that still work are not
-   * waited for: the user chose to go on with what is there.
-   */
-  sendMergeRequest(): void {
-    this.sendMessages(this.qnaMode().messagesAfterMergeRequest())
-  }
-
-  /** The user left questions to the secretary: the mode says what to send now. */
-  sendDecideRequest(questions: number[], answers: string[]): void {
-    this.sendMessages(this.qnaMode().messagesAfterDecideRequest(questions, answers))
-  }
-
-  /**
-   * The answers of the user to the questions that wait: the mode says what to
-   * send now. Throws when an agent is in a turn: it could not take a message.
-   */
-  sendUserAnswers(answers: string[]): void {
-    if (this.isAnyAgentInTurn()) {
-      throw new Error('Wait until every agent has ended its turn, then send the answers.')
-    }
-    this.sendMessages(this.qnaMode().messagesAfterUserAnswers(answers))
-  }
-
-  /**
-   * The user hands in changes to the whiteboard: the mode says what to send
-   * now. Throws when an agent is in a turn: it could not be told.
-   */
-  sendChangeRequest(changes: AnswerChange[]): void {
-    this.refuseChangeDuringTurn()
-    this.sendMessages(this.qnaMode().messagesAfterChangeRequest(changes))
-  }
-
-  /** The user has the changes that wait written as they are: the mode says what to send now. */
-  sendSaveRequest(): void {
-    this.refuseChangeDuringTurn()
-    this.sendMessages(this.qnaMode().messagesAfterSaveRequest())
-  }
-
-  /** The user drops the changes that wait. */
-  dropAnswerChanges(): void {
-    this.qnaMode().dropAnswerChanges()
-  }
-
-  private refuseChangeDuringTurn(): void {
-    if (this.isAnyAgentInTurn()) {
-      throw new Error('Wait until every agent has ended its turn, then change the answers.')
-    }
   }
 
   /** Stops the turn an agent is in. */
@@ -155,13 +74,6 @@ export class Orchestrator {
     this.agentsInTurn.clear()
     this.owed.clear()
     this.live.stopAllClis()
-  }
-
-  /** All each agent wrote in its last turn, by the name of the agent, read from the LiveSession. */
-  readLastReplyOfEveryAgent(): Map<string, string> {
-    return new Map(
-      this.live.listAgentNames().map((name) => [name, this.live.readLastTurnReply(name)])
-    )
   }
 
   /**
@@ -217,20 +129,12 @@ export class Orchestrator {
     return true
   }
 
-  /**
-   * An agent ended its turn: asks the mode what to send now, and asks it
-   * again when it is one of the agents that discuss and none of them is in
-   * a turn any more. A closed session asks nothing.
-   */
+  /** An agent ended its turn: asks the mode what to send now. A closed session asks nothing. */
   private handleAgentTurnEnd(agent: string, end: TurnEnd): void {
     if (this.sessionClosed) return
     this.agentsInTurn.delete(agent)
     if (this.remindAgent(agent, end)) return
     const reply = this.live.readLastTurnReply(agent)
     this.sendMessages(this.mode.messagesAfterAgentTurn(agent, end, reply))
-    // Only the agents that discuss count here: the secretary is not one of them.
-    const members = this.live.listAgentNames()
-    if (!members.includes(agent) || members.some((name) => this.agentsInTurn.has(name))) return
-    this.sendMessages(this.mode.messagesAfterEveryAgentTurn(this.readLastReplyOfEveryAgent()))
   }
 }

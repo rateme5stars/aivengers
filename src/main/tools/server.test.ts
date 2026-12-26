@@ -46,7 +46,7 @@ describe("the app's tools", () => {
 
   it('gives one agent the tools only it has, and the others none of them', async () => {
     const seen: Record<string, unknown>[] = []
-    const secretary = await tools.openEndpoint({
+    const first = await tools.openEndpoint({
       rules: () => 'rules',
       more: [
         {
@@ -64,10 +64,10 @@ describe("the app's tools", () => {
       ]
     })
     const agent = await tools.openEndpoint({ rules: () => 'rules' })
-    expect(secretary.tools).toEqual(['rules', 'hand_in'])
+    expect(first.tools).toEqual(['rules', 'hand_in'])
     expect(agent.tools).toEqual(['rules'])
 
-    const cli = await client(secretary.url)
+    const cli = await client(first.url)
     expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual(['rules', 'hand_in'])
     expect(await cli.callTool({ name: 'hand_in', arguments: { list: ['a'] } })).toMatchObject({
       content: [{ type: 'text', text: 'Taken.' }]

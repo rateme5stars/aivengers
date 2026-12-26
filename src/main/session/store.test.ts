@@ -23,7 +23,7 @@ function saved(id: string, project: string, updatedAt: string): Saved {
   const session: Session = {
     id,
     project: { name: 'site', path: project },
-    goal: `Goal of ${id.slice(0, 1)}`,
+    mode: 'free',
     agents: [
       { brand: 'claude', name: 'Planner', title: 'Claude Code', model: '', effort: '', mode: '' }
     ],
@@ -47,18 +47,6 @@ describe('SessionStore', () => {
     expect(await new SessionStore(join(folder, 'sessions')).readSession(ID_1)).toEqual(
       saved(ID_1, '/work/site', '2026-12-19T12:00:00Z')
     )
-  })
-
-  it('keeps what the user answered on the whiteboard with the session', async () => {
-    const answeredRounds = [
-      [{ question: 'Who buys the tea?', askedBy: ['Planner'], answer: 'Tea lovers.' }]
-    ]
-    const store = new SessionStore(join(folder, 'sessions'))
-    store.saveSession({ ...saved(ID_1, '/work/site', '2026-12-19T12:00:00Z'), answeredRounds })
-    store.writePending()
-
-    const read = await new SessionStore(join(folder, 'sessions')).readSession(ID_1)
-    expect(read?.answeredRounds).toEqual(answeredRounds)
   })
 
   it('writes the changes that come together once, a moment later', async () => {
@@ -92,22 +80,18 @@ describe('SessionStore', () => {
     expect(list.map((info) => info.id)).toEqual([ID_2, ID_1])
     expect(list[0]).toEqual({
       id: ID_2,
-      title: 'Goal of 2',
-      goal: 'Goal of 2',
+      title: 'Free session',
       agents: [{ brand: 'claude', name: 'Planner', title: 'Claude Code' }],
       startedAt: '2026-12-19T12:00:00Z',
       updatedAt: '2026-12-19T13:00:00Z'
     })
   })
 
-  it('names a session on one line, keeps the name after a restart, and goes back to its goal when the name is empty', async () => {
+  it('names a session on one line, keeps the name after a restart, and goes back to the one it started with when the name is empty', async () => {
     const dir = join(folder, 'sessions')
     const store = new SessionStore(dir)
     const first = saved(ID_1, '/work/site', '2026-12-19T12:00:00Z')
-    store.saveSession({
-      ...first,
-      session: { ...first.session, goal: 'A tea shop.\nIn two languages.' }
-    })
+    store.saveSession(first)
 
     const renamed = await store.renameSession(ID_1, '  Tea\n shop   v2 ')
     expect(renamed).toMatchObject({ id: ID_1, title: 'Tea shop v2' })
@@ -117,7 +101,7 @@ describe('SessionStore', () => {
     expect((await store.renameSession(ID_1, 'x'.repeat(120))).title).toHaveLength(80)
 
     const back = await store.renameSession(ID_1, '   ')
-    expect(back.title).toBe('A tea shop.')
+    expect(back.title).toBe('Free session')
     expect((await new SessionStore(dir).readSession(ID_1))?.session).not.toHaveProperty('title')
     // The time it was last used stays: a name is not something that happened in it.
     expect(back.updatedAt).toBe('2026-12-19T12:00:00Z')
@@ -141,6 +125,15 @@ describe('SessionStore', () => {
     for (const one of [dir, join(dir, '-work-site'), join(dir, '-work-site', ID_1)]) {
       expect((await stat(one)).mode & 0o777).toBe(0o700)
     }
+  })
+
+  it('does not list a kept session of a way to work the app does not have', async () => {
+    const store = new SessionStore(join(folder, 'sessions'))
+    const old = saved(ID_1, '/work/site', '2026-12-19T12:00:00Z')
+    store.saveSession({ ...old, session: { ...old.session, mode: 'greenfield' as 'free' } })
+    store.saveSession(saved(ID_2, '/work/site', '2026-12-19T13:00:00Z'))
+
+    expect((await store.listSessions('/work/site')).map((info) => info.id)).toEqual([ID_2])
   })
 
   it('lists only the sessions of the project, when another path gives the same folder', async () => {
@@ -190,11 +183,11 @@ describe('SessionStore', () => {
     const store = new SessionStore(dir)
     const { session } = saved(ID_1, '/work/site', '2026-12-19T12:00:00Z')
 
-    expect(store.uploadsFolderOf(session, 'shared')).toBe(
-      join(dir, '-work-site', ID_1, 'uploads', 'shared')
+    expect(store.uploadsFolderOf(session, 'planner')).toBe(
+      join(dir, '-work-site', ID_1, 'uploads', 'planner')
     )
 
-    await mkdir(store.uploadsFolderOf(session, 'shared'), { recursive: true })
+    await mkdir(store.uploadsFolderOf(session, 'planner'), { recursive: true })
     await store.discardSession(session)
     expect(await readdir(dir)).toEqual([])
   })

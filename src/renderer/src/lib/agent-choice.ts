@@ -66,24 +66,15 @@ export interface FormAgent {
   id: string
   /** The CLI it runs on: "claude", "codex"… */
   brand: string
-  /** What the user calls it, in the form and in the discussion. */
+  /** What the user calls it, in the form and in the room. */
   name: string
   /** What its CLI offers, as the form read it. */
   catalog: AgentCatalog
   choice: AgentChoice
-  /** What only this agent is told with the goal. */
+  /** What only this agent is told when the session starts. */
   context: string
   /** The files only this agent gets, where they are on this computer. */
   files: string[]
-}
-
-/** The secretary of the form: the CLI the user chose for it, and what was chosen for it. */
-export interface FormSecretary {
-  /** The CLI it runs on: "claude", "codex"… */
-  brand: string
-  /** What its CLI offers, as the form read it. */
-  catalog: AgentCatalog
-  choice: AgentChoice
 }
 
 /** The key of a name: names that differ only in case or spaces are the same name. */

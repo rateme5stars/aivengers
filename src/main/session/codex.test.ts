@@ -187,7 +187,6 @@ describe('openCodex', () => {
 describe('Codex inside the fence', () => {
   const fence: Fence = {
     project: '/Users/ann/shop',
-    readonly: false,
     temp: [],
     closed: [{ path: '/Users/ann/shop/.env', dir: false }],
     open: [
@@ -224,10 +223,6 @@ describe('Codex inside the fence', () => {
     })
     expect(codexConfig('', fence)).toMatchObject({
       permissions: { [FENCE_PROFILE]: { extends: ':workspace' } }
-    })
-    // While the agents change no file of the project, Codex only reads, whatever the mode.
-    expect(codexConfig(':workspace', { ...fence, readonly: true })).toMatchObject({
-      permissions: { [FENCE_PROFILE]: { extends: ':read-only' } }
     })
     expect(codexConfig(':danger-full-access', fence)).toEqual({
       default_permissions: ':danger-full-access'

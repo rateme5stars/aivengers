@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { agentColor } from '@/lib/agents'
 
 /**
- * The whiteboard of a free session: the notes the user and the agents left
+ * The whiteboard of a session: the notes the user and the agents left
  * for everyone. The user writes a note and removes any; an agent writes with
  * a tool, and reads them all with another.
  */

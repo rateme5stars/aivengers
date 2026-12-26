@@ -74,7 +74,6 @@ describe('openClaude', () => {
   it('starts Claude Code inside the fence, with its own sandbox off', async () => {
     const fence: Fence = {
       project: '/work/my-site',
-      readonly: true,
       temp: [],
       closed: [],
       open: [],

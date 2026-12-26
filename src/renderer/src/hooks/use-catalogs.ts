@@ -12,7 +12,7 @@ export function useCatalogs(
 ): Record<string, AgentCatalog> {
   const [catalogs, setCatalogs] = useState(first)
   // The turns each CLI has ended, as "claude:2 agy:0": it changes when one more ends.
-  const all = [...session.agents, ...(session.secretary === undefined ? [] : [session.secretary])]
+  const all = session.agents
   const ended = [...new Set(all.map((agent) => agent.brand))]
     .map((brand) => {
       const turns = all

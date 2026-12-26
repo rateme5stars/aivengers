@@ -22,7 +22,7 @@ const listNames = (names: string[]): string =>
     : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 
 /**
- * The room of a free session: what the user told the agents and what each
+ * The room of a session: what the user told the agents and what each
  * wrote, in the order it came; the help requests of the agents, which go on
  * only when the user passes them on; and the field to tell the agents something.
  */

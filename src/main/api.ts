@@ -1,36 +1,30 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { realpath, stat } from 'fs/promises'
-import { homedir } from 'os'
+import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { stat } from 'fs/promises'
 import { join } from 'path'
 import {
   API_METHODS,
   channelOf,
-  QNA_CHANNEL,
   ROOM_CHANNEL,
   SNAPSHOT_CHANNEL,
   type AgentView,
-  type AnsweredQuestion,
   type Api,
   type Note,
-  type QnaState,
   type RoomState,
   type Session,
-  type SessionSnapshot,
-  type StartRequest
+  type SessionSnapshot
 } from '../shared/api'
 import { listAgents } from './agents/agents'
 import { readCatalog } from './agents/catalog/catalog'
 import { sandboxTool } from './fence/machine'
-import { emptyFolder, folderContents, listFolder, neverEmptied } from './folders'
-import { GreenfieldDiscuss } from './modes/greenfield-discuss/greenfield-discuss'
+import { listFolder } from './folders'
 import { Free, type KeptRoom } from './modes/free/free'
-import { isQnaMode, type Mode, type SessionBrief } from './modes/mode'
+import type { SessionBrief } from './modes/mode'
 import { Orchestrator } from './orchestrator/orchestrator'
 import { forgetConversation } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
 import { startSession } from './session/start'
 import type { SessionStore } from './session/store'
-import { agentFolders, copyUploads, SHARED } from './session/uploads'
+import { agentFolders, copyUploads } from './session/uploads'
 import type { RecentProjects } from './projects'
 import { Whiteboard } from './whiteboard/whiteboard'
 
@@ -41,30 +35,7 @@ function publishSnapshot(snapshot: SessionSnapshot): void {
   }
 }
 
-/** The state as it is kept: the secretary does not go on with its work after a restart. */
-function withoutSecretaryAtWork(state: QnaState): QnaState {
-  const kept: QnaState = { ...state, merging: false }
-  if (state.review?.reviewing) {
-    kept.review = {
-      changes: state.review.changes,
-      reviewing: false,
-      problem: 'The session was closed while the secretary checked the changes.'
-    }
-  }
-  if (state.list === undefined) return kept
-  const list = { ...state.list }
-  delete list.deciding
-  return { ...kept, list }
-}
-
-/** Tells the window where the questions of the agents are in a session. */
-function publishQna(session: string, state: QnaState): void {
-  for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send(QNA_CHANNEL, session, state)
-  }
-}
-
-/** Tells the window what changed in the room of a free session. */
+/** Tells the window what changed in the room of a session. */
 function publishRoom(session: string, state: RoomState): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send(ROOM_CHANNEL, session, state)
@@ -77,14 +48,12 @@ const errorMessage = (error: unknown): string =>
 /**
  * A session that runs. `run` is the side of the CLIs: what a CLI asks the
  * user, and the user's answer, go straight to it. `lead` is given `run`, and
- * all that is said to an agent goes through it. `mode` holds what the agents
- * ask the user about the project.
+ * all that is said to an agent goes through it. `room` is the mode: it says
+ * what is said, and holds what the window shows of it.
  */
 interface Running {
   session: Session
-  mode: Mode
-  /** The whiteboard of the session: one, whatever the mode. */
-  whiteboard: Whiteboard
+  room: Free
   run: LiveSession
   lead: Orchestrator
 }
@@ -101,12 +70,6 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     if (live === undefined) throw new Error('This session is not running.')
     return live
   }
-  /** The room of a running session. Throws when it is no free session. */
-  const roomOf = (live: Running): Free => {
-    if (!(live.mode instanceof Free)) throw new Error('This session has no room.')
-    return live.mode
-  }
-
   /** Where each agent's own files are in a session, by the name of the agent. */
   function ownFolders(session: Session): Map<string, string> {
     const names = session.agents.map((agent) => agent.name)
@@ -116,25 +79,16 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     )
   }
 
-  /**
-   * The folders of the files an agent of a session was given, which it reads:
-   * those given to every agent, and its own.
-   */
+  /** The folder of the files an agent of a session was given, which it reads; none when it was given none. */
   function givenTo(session: Session, name: string): string[] {
     const agent = session.agents.find((one) => one.name === name)
-    return [
-      ...(session.files?.length ? [store.uploadsFolderOf(session, SHARED)] : []),
-      ...(agent?.files?.length ? [ownFolders(session).get(name)!] : [])
-    ]
+    return agent?.files?.length ? [ownFolders(session).get(name)!] : []
   }
 
   /** What the user gave for a session, for the one that leads it: each file by its whole path. */
   function briefOf(session: Session): SessionBrief {
-    const shared = store.uploadsFolderOf(session, SHARED)
     const own = ownFolders(session)
     return {
-      goal: session.goal,
-      sharedFiles: (session.files ?? []).map((name) => join(shared, name)),
       agents: session.agents.map((agent) => ({
         name: agent.name,
         cli: agent.title,
@@ -144,11 +98,8 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     }
   }
 
-  /** Copies what the user gave with the goal into the session, each agent's own apart. */
-  async function copyGiven(request: StartRequest, session: Session): Promise<Session> {
-    const files = request.files ?? []
-    const shared =
-      files.length > 0 ? await copyUploads(files, store.uploadsFolderOf(session, SHARED)) : []
+  /** Copies the files the user gave each agent into the session. */
+  async function copyGiven(session: Session): Promise<Session> {
     const folders = ownFolders(session)
     const agents: Session['agents'] = []
     for (const agent of session.agents) {
@@ -159,7 +110,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
           : agent
       )
     }
-    return { ...session, ...(shared.length > 0 ? { files: shared } : {}), agents }
+    return { ...session, agents }
   }
 
   /**
@@ -169,58 +120,31 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
   function begin(
     session: Session,
     kept?: Record<string, AgentView>,
-    keptRounds?: AnsweredQuestion[][],
-    keptQna?: QnaState,
     keptNotes?: Note[],
     keptRoom?: KeptRoom
   ): Running {
     for (const [id, live] of [...lives]) {
       if (id === session.id || live.session.project.path === session.project.path) end(id)
     }
-    // The whiteboard and the questions that wait are kept with the session: what the user
-    // answered, and what the user wrote and did not send, are there after a restart.
+    // The whiteboard and the room are kept with the session: they are there after a restart.
     const keep = (snapshot: SessionSnapshot): void => {
+      const { entries, helpRequests, notes } = room.roomState()
       store.saveSession({
         session,
         agents: snapshot.agents,
-        answeredRounds: whiteboard.readAnsweredRounds(),
-        ...(whiteboard.readNotes().length === 0 ? {} : { notes: whiteboard.readNotes() }),
-        ...(isQnaMode(mode) ? { qna: withoutSecretaryAtWork(mode.qnaState()) } : {}),
-        ...(mode instanceof Free
-          ? {
-              room: {
-                entries: mode.roomState().entries,
-                helpRequests: mode.roomState().helpRequests
-              }
-            }
-          : {}),
+        ...(notes.length === 0 ? {} : { notes }),
+        room: { entries, helpRequests },
         updatedAt: new Date().toISOString()
       })
     }
-    const whiteboard: Whiteboard = new Whiteboard(
-      session.goal,
-      keptRounds,
-      () => keep(run.snapshot()),
-      keptNotes
-    )
-    // The mode says what the fence lets the agents do, and what is said. A session kept
-    // before the app had modes is a Greenfield Discuss one.
-    const mode: Mode =
-      session.mode === 'free'
-        ? new Free({
-            agents: session.agents.map((agent) => agent.name),
-            whiteboard,
-            readAgentWork: (agent) => run.readAgentWork(agent),
-            ...(keptRoom === undefined ? {} : { kept: keptRoom })
-          })
-        : new GreenfieldDiscuss({
-            agents: session.agents.map((agent) => agent.name),
-            whiteboard,
-            sharedFiles: briefOf(session).sharedFiles ?? [],
-            ...(session.limits === undefined ? {} : { limits: session.limits }),
-            ...(session.secretary === undefined ? {} : { secretary: session.secretary.name }),
-            ...(keptQna === undefined ? {} : { kept: keptQna })
-          })
+    const whiteboard = new Whiteboard(() => keep(run.snapshot()), keptNotes)
+    // The mode says what is said, to whom and when.
+    const room: Free = new Free({
+      agents: session.agents.map((agent) => agent.name),
+      whiteboard,
+      readAgentWork: (agent) => run.readAgentWork(agent),
+      ...(keptRoom === undefined ? {} : { kept: keptRoom })
+    })
     const run: LiveSession = new LiveSession(
       session,
       (snapshot) => {
@@ -230,22 +154,19 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       // Each CLI starts inside the fence of the project, as the user ticked it then.
       // Each agent reads the files it was given.
       roadOpener(
-        mode.fence,
         () => recent.closedPaths(session.project.path),
         (agent) => givenTo(session, agent.name),
-        (agent) => mode.toolsFor(agent.name)
+        (agent) => room.toolsFor(agent.name)
       ),
       kept
     )
     const live: Running = {
       session,
-      mode,
-      whiteboard,
+      room,
       run,
-      lead: new Orchestrator(run, mode, () => {
-        // What an agent handed in, a list that waits, what the user wrote: shown and kept.
-        if (isQnaMode(mode)) publishQna(session.id, mode.qnaState())
-        if (mode instanceof Free) publishRoom(session.id, mode.roomState())
+      lead: new Orchestrator(run, room, () => {
+        // What an agent handed in, what was said: shown and kept.
+        publishRoom(session.id, room.roomState())
         keep(run.snapshot())
       })
     }
@@ -272,8 +193,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     const saved = await store.readSession(id)
     if (saved === undefined) return []
     const problems: string[] = []
-    const { agents, secretary } = saved.session
-    for (const agent of [...agents, ...(secretary === undefined ? [] : [secretary])]) {
+    for (const agent of saved.session.agents) {
       const conversation = saved.agents[agent.name]?.sessionId
       if (conversation === undefined) continue
       try {
@@ -319,27 +239,6 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       }
       return recent.removeProject(path)
     },
-    async projectContents(project) {
-      if (!(await recent.hasProject(project))) throw new Error('This project is not in the list.')
-      return folderContents(project)
-    },
-    async emptyProject(project) {
-      // Only the folder of a project the user opened, and never one that holds more than a project.
-      if (!(await recent.hasProject(project))) throw new Error('This project is not in the list.')
-      if ([...lives.values()].some((live) => live.session.project.path === project)) {
-        throw new Error('Close the session of the project before its folder is emptied.')
-      }
-      const folder = await realpath(project)
-      const kept = neverEmptied(folder, {
-        platform: process.platform,
-        home: await realpath(homedir()),
-        data: await realpath(store.dir)
-      })
-      if (kept !== undefined) throw new Error(kept)
-      // To the Trash: the user can take back what was there.
-      const problems = await emptyFolder(folder, (path) => shell.trashItem(path))
-      if (problems.length > 0) throw new Error(`Not all could go: ${problems.join(' ')}`)
-    },
     async listFolder(project, path) {
       // Only the folders of a project the user opened.
       if (!(await recent.hasProject(project))) throw new Error('This project is not in the list.')
@@ -374,7 +273,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       // The session keeps its own copy of the files: the user may move or change them.
       let session: Session
       try {
-        session = await copyGiven(request, result.session)
+        session = await copyGiven(result.session)
       } catch (error) {
         await store.discardSession(result.session)
         return { problems: [`The files could not be copied: ${errorMessage(error)}`] }
@@ -382,37 +281,14 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       begin(session).lead.sendStartMessages(briefOf(session))
       return { session }
     },
-    sendUserMessage: async (session, agent, text) =>
-      running(session).lead.sendUserMessage(agent, text),
     stopAgent: (session, agent) => running(session).lead.stopAgentTurn(agent),
     configureAgent: (session, agent, change) => running(session).run.configureAgent(agent, change),
     answerPermission: async (session, agent, id, allow) =>
       running(session).run.answerPermission(agent, id, allow),
     sessionSnapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
-    sessionWhiteboard: async (session) => lives.get(session)?.whiteboard.readAsView() ?? null,
-    async sessionQna(session) {
-      const mode = lives.get(session)?.mode
-      return mode !== undefined && isQnaMode(mode) ? mode.qnaState() : null
-    },
-    mergeQuestions: async (session) => running(session).lead.sendMergeRequest(),
-    decideQuestions: async (session, questions, answers) =>
-      running(session).lead.sendDecideRequest(questions, answers),
-    async keepDraftAnswers(session, answers) {
-      const mode = lives.get(session)?.mode
-      if (mode !== undefined && isQnaMode(mode)) mode.keepDraftAnswers(answers)
-    },
-    answerQuestions: async (session, answers) => running(session).lead.sendUserAnswers(answers),
-    reviewAnswerChanges: async (session, changes) =>
-      running(session).lead.sendChangeRequest(changes),
-    saveAnswerChanges: async (session) => running(session).lead.sendSaveRequest(),
-    dropAnswerChanges: async (session) => running(session).lead.dropAnswerChanges(),
-    async sessionRoom(session) {
-      const mode = lives.get(session)?.mode
-      return mode instanceof Free ? mode.roomState() : null
-    },
+    sessionRoom: async (session) => lives.get(session)?.room.roomState() ?? null,
     async sendRoomMessage(session, agents, text) {
       const live = running(session)
-      const room = roomOf(live)
       // An agent in a turn takes no message: the user is told before anything is said.
       const busy = live.lead.listAgentsInTurn().filter((agent) => agents.includes(agent))
       if (busy.length > 0) {
@@ -420,19 +296,19 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
           `${busy.join(', ')} ${busy.length === 1 ? 'is' : 'are'} in a turn: wait, or send to the others.`
         )
       }
-      live.lead.sendModeMessages(room.messagesAfterRoomMessage(agents, text))
+      live.lead.sendModeMessages(live.room.messagesAfterRoomMessage(agents, text))
     },
     async answerHelpRequest(session, id, passOn) {
       const live = running(session)
-      live.lead.sendModeMessages(roomOf(live).messagesAfterHelpAnswer(id, passOn))
+      live.lead.sendModeMessages(live.room.messagesAfterHelpAnswer(id, passOn))
     },
     async writeNote(session, text) {
       const live = running(session)
-      live.lead.sendModeMessages(roomOf(live).messagesAfterUserNote(text))
+      live.lead.sendModeMessages(live.room.messagesAfterUserNote(text))
     },
     async removeNote(session, note) {
       const live = running(session)
-      live.lead.sendModeMessages(roomOf(live).messagesAfterNoteRemoval(note))
+      live.lead.sendModeMessages(live.room.messagesAfterNoteRemoval(note))
     },
     closeSession: async (session) => end(session),
     listSessions: (project) => store.listSessions(project),
@@ -445,23 +321,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         () => false
       )
       if (!there) throw new Error(`The folder of the project is not there: ${folder}`)
-      const old = saved.waitingQuestions
-      const keptQna: QnaState | undefined =
-        saved.qna ??
-        (old === undefined
-          ? undefined
-          : {
-              round: old.round,
-              signals: {},
-              readBy: [],
-              merging: false,
-              list: {
-                questions: old.questions,
-                ...(old.problem === undefined ? {} : { problem: old.problem }),
-                ...(old.draftAnswers === undefined ? {} : { draftAnswers: old.draftAnswers })
-              }
-            })
-      begin(saved.session, saved.agents, saved.answeredRounds, keptQna, saved.notes, saved.room)
+      begin(saved.session, saved.agents, saved.notes, saved.room)
       return saved.session
     },
     async renameSession(id, title) {

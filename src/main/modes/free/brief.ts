@@ -22,7 +22,7 @@ export interface RoomToolNames {
 }
 
 /**
- * What an agent is told first in a free session: that it serves the user as
+ * What an agent is told first in a session: that it serves the user as
  * it would in a terminal, who else is in the room when it is not alone, and
  * the tools of the room. No workflow is set: the user says what to do.
  */

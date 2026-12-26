@@ -1,18 +1,15 @@
 import { copyFile, mkdir, stat } from 'fs/promises'
 import { basename, extname, join } from 'path'
 
-// Files the user gives the agents with the goal: a mock-up, a spec, a data
+// Files the user gives an agent when the session starts: a mock-up, a spec, a data
 // sample. At the start the app copies them into the folder of the session,
 // out of the project, and the fence of each agent opens that folder to read.
 // The agents read them with their own tools, so a picture or a PDF is read by
 // a CLI the way that CLI reads any file. They go with the session.
 
-/** The folder of the files every agent of a session was given, in its uploads. */
-export const SHARED = 'shared'
-
 /** The largest file the app takes. */
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-/** The most files a session takes for one scope. */
+/** The most files one agent is given. */
 export const MAX_UPLOADS = 30
 
 /** What the user can read of a size limit. */
@@ -68,10 +65,10 @@ export async function copyUploads(paths: string[], folder: string): Promise<stri
 /**
  * The folder of each agent's own files, by its name: in small letters of
  * English, digits and "-", as an agent can type it. "Claude Code 1" is
- * "claude-code-1". A name that is taken, "shared" too, gets a number.
+ * "claude-code-1". A name that is taken gets a number.
  */
 export function agentFolders(names: string[]): string[] {
-  const taken = new Set([SHARED])
+  const taken = new Set<string>()
   return names.map((name) => {
     const base =
       name
@@ -88,10 +85,8 @@ export function agentFolders(names: string[]): string[] {
   })
 }
 
-/** What one agent gets with the goal: each part only when there is one. */
+/** What one agent alone gets with its first message: each part only when there is one. */
 export interface Given {
-  /** The files every agent was given, each by its whole path. */
-  shared?: string[]
   /** What only this agent is told. */
   context?: string
   /** The files only this agent was given, each by its whole path. */
@@ -100,14 +95,9 @@ export interface Given {
 
 const bulletList = (files: string[]): string => files.map((file) => `- ${file}`).join('\n')
 
-/** The first message of an agent: the goal, and what the user gave it with the goal. */
-export function firstMessage(goal: string, { shared = [], context = '', own = [] }: Given): string {
-  const parts = [goal]
-  if (shared.length > 0) {
-    parts.push(
-      `Files the user gave every agent. Read them with your own tools; they may be pictures or documents:\n${bulletList(shared)}`
-    )
-  }
+/** The first message of an agent: the brief, and what the user gave this agent with it. */
+export function firstMessage(brief: string, { context = '', own = [] }: Given): string {
+  const parts = [brief]
   if (context.trim() !== '') {
     parts.push(`Only for you; the other agents do not see this:\n${context.trim()}`)
   }

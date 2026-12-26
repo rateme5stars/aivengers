@@ -26,7 +26,6 @@ const session: Session = {
   id: 'free-1',
   project: { name: 'my-site', path: '/work/my-site' },
   mode: 'free',
-  goal: '',
   agents: [agent('claude', 'Builder', 'Claude Code'), agent('codex', 'Checker', 'Codex')],
   startedAt: '2026-12-26T10:00:00Z'
 }

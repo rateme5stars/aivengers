@@ -5,7 +5,6 @@ import type { SessionBrief } from '../mode'
 import { Free, MAX_SHOWN_LENGTH } from './free'
 
 const BRIEF: SessionBrief = {
-  goal: '',
   agents: [
     { name: 'Builder', cli: 'Claude Code' },
     { name: 'Checker', cli: 'Codex', privateContext: 'You check.' },
@@ -21,7 +20,7 @@ function open(names = BRIEF.agents.map((agent) => agent.name)): {
   work: Record<string, AgentWork>
   changes: { count: number }
 } {
-  const board = new Whiteboard('')
+  const board = new Whiteboard()
   const work: Record<string, AgentWork> = Object.fromEntries(
     names.map((name) => [name, { working: false, lastMessage: '', lastReply: '' }])
   )
@@ -70,7 +69,7 @@ describe('Free: the first message', () => {
   it('tells an agent that is alone that it is, and gives it the whiteboard only', () => {
     const { room } = open(['Builder'])
 
-    const [only] = room.messagesAtStart({ goal: '', agents: [BRIEF.agents[0]] })
+    const [only] = room.messagesAtStart({ agents: [BRIEF.agents[0]] })
 
     expect(only.text).toContain('You are Builder.')
     expect(only.text).toContain('You are the only agent of the session.')
@@ -86,14 +85,10 @@ describe('Free: the first message', () => {
   it('names one other agent in the singular', () => {
     const { room } = open(['Builder', 'Checker'])
 
-    const [first] = room.messagesAtStart({ goal: '', agents: BRIEF.agents.slice(0, 2) })
+    const [first] = room.messagesAtStart({ agents: BRIEF.agents.slice(0, 2) })
 
     expect(first.text).toContain('one of 2 agents')
     expect(first.text).toContain('The other agent:\n- Checker (Codex)')
-  })
-
-  it('opens the project to changes', () => {
-    expect(open().room.fence).toEqual({ projectAccess: 'read-write' })
   })
 })
 
@@ -151,7 +146,6 @@ describe('Free: what the user says in the room', () => {
     expect(room.roomState().entries).toEqual([
       { kind: 'agent', by: 'Builder', text: 'Done: a.ts', time: TIME }
     ])
-    expect(room.messagesAfterEveryAgentTurn()).toEqual([])
   })
 })
 

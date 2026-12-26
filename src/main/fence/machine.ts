@@ -11,7 +11,6 @@ import {
   isInside,
   type Closed,
   type Fence,
-  type ModeFence,
   type Opening
 } from './rules'
 
@@ -199,8 +198,6 @@ export function secretsIn(project: string, machine: Machine, limit = 20_000): st
 /**
  * The fence of one agent of a CLI in its project. `programs` are what the app
  * starts; `env` is the environment it gives them, with the PATH they use.
- * `mode` is the part the mode of the session chooses; the rest is the same
- * for every mode.
  */
 export function buildFence(
   project: string,
@@ -208,7 +205,6 @@ export function buildFence(
   needs: Needs,
   programs: string[],
   env: NodeJS.ProcessEnv,
-  mode: ModeFence,
   machine: Machine = thisMachine()
 ): Fence {
   const { platform, home } = machine
@@ -302,7 +298,6 @@ export function buildFence(
 
   return {
     project: root,
-    readonly: mode.projectAccess === 'read-only',
     closed,
     open: [...open.values()].filter((one) => !isInside(root, one.path)),
     roots,

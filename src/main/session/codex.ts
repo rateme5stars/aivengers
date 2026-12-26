@@ -50,8 +50,7 @@ export function codexConfig(mode: string, fence?: Fence): Record<string, unknown
     default_permissions: FENCE_PROFILE,
     permissions: {
       [FENCE_PROFILE]: {
-        // While the agents change no file of the project, Codex only reads, whatever the mode.
-        extends: fence.readonly ? ':read-only' : mode || ':workspace',
+        extends: mode || ':workspace',
         filesystem: codexFilesystem(fence),
         network: { enabled: false }
       }

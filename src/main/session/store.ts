@@ -2,22 +2,12 @@ import { createHash } from 'crypto'
 import { mkdirSync, renameSync, writeFileSync } from 'fs'
 import { readdir, readFile, rm, rmdir } from 'fs/promises'
 import { join } from 'path'
-import type {
-  AgentView,
-  AnsweredQuestion,
-  Note,
-  QnaState,
-  QuestionForUser,
-  RoomState,
-  Session,
-  SessionInfo
-} from '../../shared/api'
+import type { AgentView, Note, RoomState, Session, SessionInfo } from '../../shared/api'
 
 // Where the sessions are kept: in the app's own data folder, a folder for each
 // project and in it one for each session:
 //
 //   <data>/<project>/<session id>/session.json
-//   <data>/<project>/<session id>/uploads/shared/   the files every agent was given
 //   <data>/<project>/<session id>/uploads/<agent>/  the files only that agent was given
 //
 // Nothing goes into the project folder.
@@ -26,27 +16,10 @@ import type {
 export interface Saved {
   session: Session
   agents: Record<string, AgentView>
-  /**
-   * What is on the whiteboard beside the goal: the questions the user
-   * answered, round by round. Absent in a session kept before it had one.
-   */
-  answeredRounds?: AnsweredQuestion[][]
-  /**
-   * Where the questions of the agents were: what each handed in for the round,
-   * and the list that waits for the user with what the user wrote and did not send.
-   */
-  qna?: QnaState
   /** The notes on the whiteboard; absent in a session without any. */
   notes?: Note[]
-  /** The room of a free session: what was said in it, and the help requests that waited. */
+  /** The room: what was said in it, and the help requests that waited. */
   room?: Pick<RoomState, 'entries' | 'helpRequests'>
-  /** The list that waited, in a session kept before the app kept `qna`. */
-  waitingQuestions?: {
-    round: number
-    questions: QuestionForUser[]
-    problem?: string
-    draftAnswers?: string[]
-  }
   updatedAt: string
 }
 
@@ -56,10 +29,12 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The longest name of a session, in characters. */
 export const TITLE_MAX = 80
 
-/** The name of a session: the one the user gave it, or the first line of its goal. */
+/** The name a session has until the user gives it one. */
+const UNNAMED = 'Free session'
+
+/** The name of a session: the one the user gave it, or the one every session starts with. */
 export function sessionTitle(session: Session): string {
-  // A free session starts without a goal: it is named for what it is.
-  return session.title || session.goal.split('\n', 1)[0].trim() || 'Free session'
+  return session.title || UNNAMED
 }
 
 /** How long a change waits for the next before the session is written. */
@@ -137,6 +112,8 @@ export class SessionStore {
       const saved = await this.readSessionIn(join(folder, id)).catch(() => undefined)
       // Another path may give the same folder: its sessions are not this project's.
       if (saved === undefined || saved.session.project.path !== project) continue
+      // A session of a way to work the app does not have is kept, and not shown.
+      if (saved.session.mode !== 'free') continue
       infos.push(this.sessionInfoOf(id, saved))
     }
     return infos.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -144,7 +121,7 @@ export class SessionStore {
 
   /**
    * Names a session, on one line and at most TITLE_MAX characters; an empty
-   * name goes back to the first line of its goal. It is written at once.
+   * name goes back to the one it started with. It is written at once.
    */
   async renameSession(id: string, title: string): Promise<SessionInfo> {
     const key = this.checkedId(id)
@@ -176,11 +153,10 @@ export class SessionStore {
   }
 
   private sessionInfoOf(id: string, saved: Saved): SessionInfo {
-    const { goal, agents, startedAt } = saved.session
+    const { agents, startedAt } = saved.session
     return {
       id,
       title: sessionTitle(saved.session),
-      goal,
       agents: agents.map(({ brand, name, title }) => ({ brand, name, title })),
       startedAt,
       updatedAt: saved.updatedAt
@@ -192,7 +168,7 @@ export class SessionStore {
     return id
   }
 
-  /** The folder of a session's files for `scope`: every agent, or one. */
+  /** The folder of the files one agent of a session was given; `scope` is the folder of the agent. */
   uploadsFolderOf(session: Session, scope: string): string {
     return join(this.sessionFolderOf(session), 'uploads', scope)
   }

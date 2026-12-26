@@ -36,22 +36,9 @@ export interface Opening {
   given?: boolean
 }
 
-/**
- * What a mode chooses of the fence. All the rest is the same for every mode,
- * and no mode opens it: personal data outside the project, the files of
- * secrets, the paths the user closed, the sockets that sign in or start
- * containers.
- */
-export interface ModeFence {
-  /** Whether the agents only read the files of the project, or change them too. */
-  projectAccess: 'read-only' | 'read-write'
-}
-
 export interface Fence {
   /** The real path of the project folder. */
   project: string
-  /** The agents change no file of the project: the mode chose `read-only`. */
-  readonly: boolean
   closed: Closed[]
   /** What the CLI needs outside the project: its own files, its program, the tools. */
   open: Opening[]
@@ -150,7 +137,7 @@ export function macProfile(fence: Fence): string {
     (one) =>
       !one.write && writable.some((open) => open.path !== one.path && isInside(open.path, one.path))
   )
-  const written = [...(fence.readonly ? [] : [`(subpath ${project})`]), openingRules(writable)]
+  const written = [`(subpath ${project})`, openingRules(writable)]
   const lines = [
     '(version 1)',
     '(allow default)',
@@ -164,9 +151,7 @@ export function macProfile(fence: Fence): string {
     `(allow file-read-metadata ${subpathRules(fence.roots)})`,
     `(allow file-read* (subpath ${project}) ${openingRules(fence.open)})`
   ]
-  if (written.join('') !== '') lines.push(`(allow file-write* ${written.join(' ').trim()})`)
-  // The project may lie in a temporary folder.
-  if (fence.readonly) lines.push(`(deny file-write* (subpath ${project}))`)
+  lines.push(`(allow file-write* ${written.join(' ').trim()})`)
   if (locked.length > 0) lines.push(`(deny file-write* ${openingRules(locked)})`)
   // A folder that holds a closed path keeps its name: renamed, it would take the path out of its
   // rule. What it holds still changes. The project and the folders above it keep theirs too.
@@ -181,9 +166,7 @@ export function macProfile(fence: Fence): string {
   // are made too; their examples stay open.
   const inside = `^${exactPathPattern(fence.project)}/(.*/)?`
   lines.push(`(deny file-read* file-write* (regex #"${inside}(${SECRET})$"))`)
-  lines.push(
-    `(allow file-read*${fence.readonly ? '' : ' file-write*'} (regex #"${inside}${EXAMPLE}$"))`
-  )
+  lines.push(`(allow file-read* file-write* (regex #"${inside}${EXAMPLE}$"))`)
   if (fence.closed.length > 0) {
     const closed = fence.closed
       .map((one) => `(${one.dir ? 'subpath' : 'literal'} ${quotedPath(one.path)})`)
@@ -224,7 +207,7 @@ export function linuxArguments(fence: Fence, exists: (path: string) => boolean):
     if (exists(one) && !isInside(fence.project, one)) args.push('--bind', one, one)
   }
   // After the temporary folders: the project may lie in one.
-  args.push(fence.readonly ? '--ro-bind' : '--bind', fence.project, fence.project)
+  args.push('--bind', fence.project, fence.project)
   // A mount cannot be renamed, and it moves with its folder: what is closed stays closed. An
   // empty folder that cannot change lies over a closed one, so that writing there fails too.
   for (const one of fence.closed) {

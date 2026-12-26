@@ -27,13 +27,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue
-} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import {
   ADDS_AGENTS_BY_ITSELF,
@@ -41,8 +34,7 @@ import {
   firstChoice,
   nameProblem,
   nextName,
-  type FormAgent,
-  type FormSecretary
+  type FormAgent
 } from '@/lib/agent-choice'
 import { agentColor } from '@/lib/agents'
 import { errorText } from '@/lib/errors'
@@ -65,18 +57,12 @@ interface Failed {
 export function AgentCards({
   agents,
   setAgents,
-  secretary = null,
-  setSecretary,
   addsAgentsByItself = ADDS_AGENTS_BY_ITSELF
 }: {
   agents: FormAgent[]
   setAgents: Dispatch<SetStateAction<FormAgent[]>>
-  /** The secretary the user chose; null when none. Without the two, the form offers no secretary. */
-  secretary?: FormSecretary | null
-  setSecretary?: Dispatch<SetStateAction<FormSecretary | null>>
   /**
-   * Adds one agent for each CLI as soon as its options are read, every field
-   * chosen, and takes the first of them as the secretary too.
+   * Adds one agent for each CLI as soon as its options are read, every field chosen.
    */
   addsAgentsByItself?: boolean
 }): React.JSX.Element {
@@ -120,10 +106,6 @@ export function AgentCards({
       const catalog = catalogs[cli.name]
       if (catalog === undefined || 'failed' in catalog) continue
       if (addedByItself.current.has(cli.name)) continue
-      // The first CLI whose options are read is the secretary too.
-      if (addedByItself.current.size === 0) {
-        setSecretary?.((now) => now ?? { brand: cli.name, catalog, choice: filledChoice(catalog) })
-      }
       addedByItself.current.add(cli.name)
       setAgents((all) =>
         all.some((agent) => agent.brand === cli.name)
@@ -142,7 +124,7 @@ export function AgentCards({
             ]
       )
     }
-  }, [addsAgentsByItself, clis, catalogs, setAgents, setSecretary])
+  }, [addsAgentsByItself, clis, catalogs, setAgents])
 
   /** Changes one agent of the form. */
   const change = (agentId: string, next: Partial<FormAgent>): void =>
@@ -370,70 +352,6 @@ export function AgentCards({
               )
             })}
           </ul>
-        </section>
-      )}
-
-      {setSecretary !== undefined && clis !== undefined && (
-        <section
-          className="flex flex-col gap-3"
-          aria-labelledby={`${id}-secretary`}
-          data-agent={secretary?.brand}
-        >
-          <div className="flex flex-col gap-1">
-            <h3 id={`${id}-secretary`} className="text-sm font-medium">
-              Secretary
-            </h3>
-            <p className="text-sm text-muted-foreground">
-              Gathers what the agents ask you, and merges the questions that ask the same, so that
-              you answer each once. It also decides the questions you leave to it. It takes no part
-              in the discussion. Every session has one.
-            </p>
-          </div>
-          <div
-            className={cn(
-              'flex flex-wrap items-start gap-4 rounded-lg border p-3',
-              secretary !== null && 'border-(--who)/30'
-            )}
-            style={
-              secretary === null
-                ? undefined
-                : ({ '--who': agentColor(secretary.brand) } as React.CSSProperties)
-            }
-          >
-            <div className="flex min-w-44 flex-1 flex-col gap-2">
-              <Label htmlFor={`${id}-secretary-cli`}>CLI of the secretary</Label>
-              <Select
-                value={secretary?.brand ?? ''}
-                onValueChange={(brand) => {
-                  const catalog = readCatalogs[brand]
-                  setSecretary(
-                    catalog === undefined ? null : { brand, catalog, choice: firstChoice(catalog) }
-                  )
-                }}
-              >
-                <SelectTrigger id={`${id}-secretary-cli`} className="w-full">
-                  <SelectValue placeholder="Choose…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {clis
-                    .filter((cli) => readCatalogs[cli.name] !== undefined)
-                    .map((cli) => (
-                      <SelectItem key={cli.name} value={cli.name}>
-                        {cli.title}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {secretary !== null && (
-              <AgentFields
-                className="contents"
-                catalog={secretary.catalog}
-                value={secretary.choice}
-                onChange={(choice) => setSecretary({ ...secretary, choice })}
-              />
-            )}
-          </div>
         </section>
       )}
 

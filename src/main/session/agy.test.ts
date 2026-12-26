@@ -238,7 +238,6 @@ describe('openAgy', () => {
 describe('Antigravity inside the fence', () => {
   const fence: Fence = {
     project: '/w',
-    readonly: true,
     temp: [],
     closed: [],
     open: [],

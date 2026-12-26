@@ -62,8 +62,7 @@ describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
           [{ path: 'closed' }, { path: '.env' }],
           NEEDS[brand],
           [located.file],
-          located.env,
-          { projectAccess: 'read-only' }
+          located.env
         )
         fence.roots.push(people)
         const heard: Activity[] = []
@@ -127,9 +126,7 @@ describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
       const located = (await locateAgents()).get('codex')
       if (located === undefined) throw new Error('codex is not installed.')
       const project = await realpath(await mkdtemp(join(tmpdir(), 'aivengers-tools-')))
-      const fence = buildFence(project, [], NEEDS.codex, [located.file], located.env, {
-        projectAccess: 'read-only'
-      })
+      const fence = buildFence(project, [], NEEDS.codex, [located.file], located.env)
       const appTools = new AppTools()
       let calls = 0
       const tools = await appTools.openEndpoint({

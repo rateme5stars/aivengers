@@ -1,15 +1,6 @@
 import { randomUUID } from 'crypto'
 import { stat } from 'fs/promises'
-import { folderContents } from '../folders'
-import {
-  MIN_AGENTS,
-  MIN_AGENTS_FREE,
-  SECRETARY_NAME,
-  type QuestionLimits,
-  type Session,
-  type StartRequest,
-  type StartResult
-} from '../../shared/api'
+import { MIN_AGENTS, type Session, type StartRequest, type StartResult } from '../../shared/api'
 import { AGENTS, locateAgents, type Located } from '../agents/agents'
 import { uploadProblems } from './uploads'
 
@@ -21,8 +12,6 @@ export interface StartPlace {
   locate?: () => Promise<Map<string, Located | undefined>>
   /** Whether a folder is there. */
   isFolder?: (path: string) => Promise<boolean>
-  /** What a folder holds, by name. */
-  contents?: (path: string) => Promise<string[]>
   now?: () => Date
   /** A new id for the session. */
   newId?: () => string
@@ -45,30 +34,18 @@ export async function startSession(
     isOpened,
     locate = () => locateAgents(),
     isFolder = folderThere,
-    contents = folderContents,
     now = () => new Date(),
     newId = randomUUID
   }: StartPlace
 ): Promise<StartResult> {
   const problems: string[] = []
-  const goal = request.goal.trim()
-  // A free session has no workflow: no goal to start from, no secretary, no rounds of questions.
-  const free = request.mode === 'free'
-  if (!free && goal === '') problems.push('Write what you want before you start.')
-  if (free && request.agents.length < MIN_AGENTS_FREE) problems.push('Add an agent or more.')
-  if (!free && request.agents.length < MIN_AGENTS) {
-    problems.push(`Add ${MIN_AGENTS} agents or more.`)
-  }
+  if (request.agents.length < MIN_AGENTS) problems.push('Add an agent or more.')
 
   const { path } = request.project
   if (!(await isOpened(path))) problems.push(`The project is not in the list of the app: ${path}`)
   else if (!(await isFolder(path))) problems.push(`The folder of the project is not there: ${path}`)
-  // A greenfield session starts from an empty folder: the form asked, and the folder may have changed since.
-  else if (request.mode === 'greenfield' && (await contents(path)).length > 0) {
-    problems.push(`The folder of the project is not empty: ${path}`)
-  }
 
-  // The names tell the agents apart in the discussion.
+  // The names tell the agents apart in the room.
   const names = request.agents.map((setting) => setting.name.trim())
   if (names.includes('')) problems.push('An agent has no name.')
   const seen = new Set<string>()
@@ -82,26 +59,7 @@ export async function startSession(
     seen.add(key)
   }
 
-  // What comes over from the window is checked as it is, whatever its type says.
-  const secretary = free ? undefined : request.secretary
-  if (!free && secretary === undefined) problems.push('Choose the CLI of the secretary.')
-  if (!free && seen.has(SECRETARY_NAME.toLowerCase())) {
-    problems.push(`No agent can be called “${SECRETARY_NAME}”: it is the name of the secretary.`)
-  }
-
-  const limits: QuestionLimits = {}
-  for (const [key, what] of [
-    ['maxQuestions', 'The most questions of an agent in a round'],
-    ['maxRounds', 'The number of rounds of questions']
-  ] as const) {
-    const value = free ? undefined : request.limits?.[key]
-    if (value === undefined) continue
-    if (!Number.isInteger(value) || value < 1) problems.push(`${what} is a whole number from 1.`)
-    else limits[key] = value
-  }
-
   // The files are copied when it starts: each must still be there.
-  problems.push(...(await uploadProblems(request.files ?? [])))
   for (const [index, setting] of request.agents.entries()) {
     const said = await uploadProblems(setting.files ?? [])
     problems.push(...said.map((problem) => `${names[index] || 'An agent'}: ${problem}`))
@@ -109,12 +67,7 @@ export async function startSession(
 
   // Each CLI once, however many agents run on it.
   const located = await locate()
-  const brands = [
-    ...new Set([
-      ...request.agents.map((setting) => setting.brand),
-      ...(secretary === undefined ? [] : [secretary.brand])
-    ])
-  ]
+  const brands = [...new Set(request.agents.map((setting) => setting.brand))]
   for (const brand of brands) {
     const cli = AGENTS.find((one) => one.name === brand)
     if (cli === undefined) problems.push(`The app does not know the CLI "${brand}".`)
@@ -136,22 +89,8 @@ export async function startSession(
     session: {
       id: newId(),
       project: request.project,
-      mode: request.mode,
-      goal,
+      mode: 'free',
       agents,
-      ...(secretary === undefined
-        ? {}
-        : {
-            secretary: {
-              brand: secretary.brand,
-              name: SECRETARY_NAME,
-              model: secretary.model,
-              effort: secretary.effort,
-              mode: secretary.mode,
-              title: AGENTS.find((one) => one.name === secretary.brand)!.title
-            }
-          }),
-      ...(Object.keys(limits).length === 0 ? {} : { limits }),
       startedAt: now().toISOString()
     }
   }

@@ -1,7 +1,6 @@
 import { randomUUID } from 'crypto'
 import { USER_NAME, type HelpRequest, type RoomEntry, type RoomState } from '../../../shared/api'
 import { RULES_TOOL } from '../../fence/explain'
-import type { ModeFence } from '../../fence/rules'
 import type { AgentWork, TurnEnd } from '../../session/live'
 import { firstMessage } from '../../session/uploads'
 import type { AgentTool, ToolAnswer } from '../../tools/server'
@@ -29,7 +28,7 @@ import {
 /** The most characters of a message or a reply an agent is shown of another agent. */
 export const MAX_SHOWN_LENGTH = 4000
 
-/** What a free session was at when it was closed, to go on from there. */
+/** What the room of a session was at when it was closed, to go on from there. */
 export type KeptRoom = Pick<RoomState, 'entries' | 'helpRequests'>
 
 export interface FreeOptions {
@@ -61,9 +60,6 @@ const cut = (text: string): string =>
  * turn is over: a help request or a note shows once the turn ended.
  */
 export class Free implements Mode {
-  /** The agents work on the project: they change its files. */
-  readonly fence: ModeFence = { projectAccess: 'read-write' }
-
   private readonly agents: string[]
   private readonly whiteboard: Whiteboard
   private readonly readAgentWork: (agent: string) => AgentWork
@@ -120,10 +116,7 @@ export class Free implements Mode {
 
   toolsFor(agent: string): AgentTool[] {
     const others = this.agents.filter((name) => name !== agent)
-    const read = whiteboardTool(
-      this.whiteboard,
-      'The whiteboard of the session, which the user and every agent see: the notes they left for everyone. Call it when you are told the user changed it, and whenever you need what was noted or decided.'
-    )
+    const read = whiteboardTool(this.whiteboard)
     const board: AgentTool[] = [
       {
         ...read,
@@ -289,7 +282,6 @@ export class Free implements Mode {
     return brief.agents.map((agent) => ({
       agent: agent.name,
       text: firstMessage(freeBrief(agent, brief, this.toolNames()), {
-        shared: brief.sharedFiles ?? [],
         context: agent.privateContext ?? '',
         own: agent.privateFiles ?? []
       })
@@ -408,10 +400,6 @@ export class Free implements Mode {
     }
     this.tellChange()
     return this.messagesForIdleAgents(agent)
-  }
-
-  messagesAfterEveryAgentTurn(): AgentMessage[] {
-    return []
   }
 
   /**
