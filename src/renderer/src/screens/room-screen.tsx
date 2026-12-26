@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ClipboardList, FolderTree, MessagesSquare } from 'lucide-react'
+import { ClipboardList, MessagesSquare } from 'lucide-react'
 import { toast } from 'sonner'
 import type { AgentCatalog, RoomState, Session } from '@shared/api'
 import { AgentChat } from '@/components/session/agent-chat'
@@ -7,7 +7,6 @@ import { NotesPanel } from '@/components/session/notes-panel'
 import { PermissionDialog } from '@/components/session/permission-dialog'
 import { Room } from '@/components/session/room'
 import { SessionSidebar } from '@/components/session/session-sidebar'
-import { WorkspacePanel } from '@/components/session/workspace-panel'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { useCatalogs } from '@/hooks/use-catalogs'
 import { errorText } from '@/lib/errors'
@@ -18,9 +17,8 @@ const PANEL = 'mt-0 flex min-h-0 min-w-0 flex-1 flex-col'
 /** The views that are no agent's own side. No agent has these names: a name starts with no space. */
 const ROOM_TAB = ' room'
 const WHITEBOARD_TAB = ' whiteboard'
-const WORKSPACE_TAB = ' workspace'
 
-const EMPTY_ROOM: RoomState = { entries: [], helpRequests: [], notes: [] }
+const EMPTY_ROOM: RoomState = { entries: [], notes: [] }
 
 /**
  * A session: the room, where the user tells the agents what to do and
@@ -75,13 +73,6 @@ export function RoomScreen({
   }
 
   const side = session.agents.find((agent) => agent.name === tab)
-  const waiting = room.helpRequests.filter((request) => !request.passedOn).length
-  /** How many turns ended so far in the session. */
-  const turnsEnded = Object.values(snapshot.agents).reduce(
-    (count, view) => count + view.activity.filter((entry) => entry.kind === 'turn_end').length,
-    0
-  )
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SidebarProvider
@@ -94,8 +85,7 @@ export function RoomScreen({
               key: ROOM_TAB,
               label: 'Room',
               tooltip: 'Room',
-              icon: MessagesSquare,
-              ...(waiting === 0 ? {} : { badge: waiting })
+              icon: MessagesSquare
             },
             {
               key: WHITEBOARD_TAB,
@@ -103,8 +93,7 @@ export function RoomScreen({
               tooltip: 'Whiteboard',
               icon: ClipboardList,
               ...(room.notes.length === 0 ? {} : { badge: room.notes.length })
-            },
-            { key: WORKSPACE_TAB, label: 'Workspace', tooltip: 'Workspace', icon: FolderTree }
+            }
           ]}
           agents={session.agents}
           snapshot={snapshot}
@@ -126,20 +115,13 @@ export function RoomScreen({
               }
               onRemove={(note) => runRequest(window.api.removeNote(session.id, note))}
             />
-          ) : tab === WORKSPACE_TAB ? (
-            // The files are read again when a turn ends: an agent may have changed them.
-            <WorkspacePanel project={session.project} changes={turnsEnded} />
           ) : side === undefined ? (
             <Room
               entries={room.entries}
-              helpRequests={room.helpRequests}
               agents={session.agents}
               snapshot={snapshot}
               onSend={(agents, text) =>
                 runRequest(window.api.sendRoomMessage(session.id, agents, text))
-              }
-              onHelp={(id, passOn) =>
-                runRequest(window.api.answerHelpRequest(session.id, id, passOn))
               }
             />
           ) : (

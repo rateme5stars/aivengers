@@ -128,12 +128,12 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     }
     // The whiteboard and the room are kept with the session: they are there after a restart.
     const keep = (snapshot: SessionSnapshot): void => {
-      const { entries, helpRequests, notes } = room.roomState()
+      const { entries, notes } = room.roomState()
       store.saveSession({
         session,
         agents: snapshot.agents,
         ...(notes.length === 0 ? {} : { notes }),
-        room: { entries, helpRequests },
+        room: { entries },
         updatedAt: new Date().toISOString()
       })
     }
@@ -297,10 +297,6 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         )
       }
       live.lead.sendModeMessages(live.room.messagesAfterRoomMessage(agents, text))
-    },
-    async answerHelpRequest(session, id, passOn) {
-      const live = running(session)
-      live.lead.sendModeMessages(live.room.messagesAfterHelpAnswer(id, passOn))
     },
     async writeNote(session, text) {
       const live = running(session)

@@ -1,3 +1,6 @@
+/** The name that stands for every agent of the session: "@all". */
+export const ALL_NAME = 'all'
+
 /** A part of a message, with the agents it is for. */
 export interface MessagePart {
   /** The agents it is for, in the order of the session. */
@@ -45,13 +48,15 @@ export function findMentions(message: string, names: string[]): Mention[] {
  * Splits a message by the agents it names: what follows a name, up to the
  * next name, is for that agent, and names side by side share what follows
  * them. "@Codex 1 do A @Grok 1 do B" is "do A" for Codex 1 and "do B" for
- * Grok 1. What stands before the first name is for each of them, ahead of
- * its own part. Agents with the same words share one part.
+ * Grok 1. "@all" names every agent: "@all do A @Grok 1 do B" is "do A" for
+ * each, and "do B" after it for Grok 1. What stands before the first name is
+ * for each of them, ahead of its own part. Agents with the same words share
+ * one part.
  *
  * No part when the message names nobody. Throws when a name has nothing after it.
  */
 export function splitByMentions(message: string, names: string[]): MessagePart[] {
-  const mentions = findMentions(message, names)
+  const mentions = findMentions(message, [...names, ALL_NAME])
   if (mentions.length === 0) return []
   const lead = message.slice(0, mentions[0].at).trim()
   const own = new Map<string, string[]>()
@@ -65,8 +70,13 @@ export function splitByMentions(message: string, names: string[]): MessagePart[]
       .trim()
     // Names with nothing between them are named together.
     if (text === '' && next !== undefined) return
-    if (text === '') throw new Error(`Write what ${group.join(', ')} should do after the name.`)
-    for (const name of group) own.set(name, [...(own.get(name) ?? []), text])
+    if (text === '') {
+      const who = group.map((name) => (name === ALL_NAME ? 'every agent' : name)).join(', ')
+      throw new Error(`Write what ${who} should do after the name.`)
+    }
+    // Each agent gets the words once, also when it is named beside "@all".
+    const named = group.includes(ALL_NAME) ? names : names.filter((name) => group.includes(name))
+    for (const name of named) own.set(name, [...(own.get(name) ?? []), text])
     group = []
   })
   const parts: MessagePart[] = []

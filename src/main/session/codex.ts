@@ -121,13 +121,25 @@ export interface CodexWays {
 }
 
 /**
+ * How long Codex waits for a tool of the app, in place of its minute: a call
+ * that asks another agent lasts as long as the turn of that agent.
+ */
+export const TOOL_TIMEOUT_SECONDS = 3600
+
+/**
  * The app's tools, beside the user's own servers, over HTTP. They are
  * approved beforehand: Codex would ask before each call, and inside its
  * sandbox, where it is never asked, it would refuse the call instead.
  */
 export function codexTools(tools: AgentToolsServer): Record<string, unknown> {
   return {
-    mcp_servers: { [tools.name]: { url: tools.url, default_tools_approval_mode: 'approve' } }
+    mcp_servers: {
+      [tools.name]: {
+        url: tools.url,
+        default_tools_approval_mode: 'approve',
+        tool_timeout_sec: TOOL_TIMEOUT_SECONDS
+      }
+    }
   }
 }
 

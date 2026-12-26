@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentWork } from '../../session/live'
 import { Whiteboard } from '../../whiteboard/whiteboard'
-import type { SessionBrief } from '../mode'
+import type { ToolAnswer } from '../../tools/server'
+import type { AgentMessage, SessionBrief } from '../mode'
 import { Free, MAX_SHOWN_LENGTH } from './free'
 
 const BRIEF: SessionBrief = {
@@ -19,22 +20,24 @@ function open(names = BRIEF.agents.map((agent) => agent.name)): {
   board: Whiteboard
   work: Record<string, AgentWork>
   changes: { count: number }
+  /** The messages the room handed over to be sent, between the moments it is asked. */
+  sent: AgentMessage[]
 } {
   const board = new Whiteboard()
   const work: Record<string, AgentWork> = Object.fromEntries(
     names.map((name) => [name, { working: false, lastMessage: '', lastReply: '' }])
   )
-  let id = 0
   const room = new Free({
     agents: names,
     whiteboard: board,
     readAgentWork: (agent) => work[agent],
-    now: () => new Date(TIME),
-    newId: () => `h${++id}`
+    now: () => new Date(TIME)
   })
   const changes = { count: 0 }
   room.listenToChanges(() => (changes.count += 1))
-  return { room, board, work, changes }
+  const sent: AgentMessage[] = []
+  room.listenToMessages((messages) => sent.push(...messages))
+  return { room, board, work, changes, sent }
 }
 
 function callTool(
@@ -42,7 +45,19 @@ function callTool(
   agent: string,
   tool: string,
   input: Record<string, unknown> = {}
-): { text: string; failed?: boolean } {
+): ToolAnswer {
+  const answer = askTool(room, agent, tool, input)
+  if (answer instanceof Promise) throw new Error(`${tool} did not answer at once.`)
+  return answer
+}
+
+/** Calls a tool that may answer later. */
+function askTool(
+  room: Free,
+  agent: string,
+  tool: string,
+  input: Record<string, unknown> = {}
+): ToolAnswer | Promise<ToolAnswer> {
   const found = room.toolsFor(agent).find((one) => one.name === tool)
   if (found === undefined) throw new Error(`${agent} has no tool ${tool}.`)
   return found.call(input)
@@ -57,7 +72,7 @@ describe('Free: the first message', () => {
     expect(first.agent).toBe('Builder')
     expect(first.text).toContain('You are Builder, one of 3 agents in an AIvengers session.')
     expect(first.text).toContain('The other agents:\n- Checker (Codex)\n- Helper (Grok)')
-    for (const tool of ['what_you_doing', 'ask_for_help', 'read_whiteboard', 'write_note']) {
+    for (const tool of ['what_you_doing', 'read_whiteboard', 'write_note']) {
       expect(first.text).toContain(`\`${tool}\``)
     }
     expect(first.expects).toBeUndefined()
@@ -75,7 +90,6 @@ describe('Free: the first message', () => {
     expect(only.text).toContain('You are the only agent of the session.')
     expect(only.text).not.toContain('one of')
     expect(only.text).not.toContain('what_you_doing')
-    expect(only.text).not.toContain('ask_for_help')
     expect(room.toolsFor('Builder').map((tool) => tool.name)).toEqual([
       'read_whiteboard',
       'write_note'
@@ -150,212 +164,121 @@ describe('Free: what the user says in the room', () => {
 })
 
 describe('Free: what_you_doing', () => {
-  it('shows what another agent is at, from what the app sees', () => {
-    const { room, work } = open()
+  const ASK = { agent: 'checker', question: ' Which files do you change? ' }
+
+  it('asks the other agent at once, and answers with what it wrote when its turn ended', async () => {
+    const { room, sent, changes } = open()
+
+    const answer = askTool(room, 'Builder', 'what_you_doing', ASK)
+
+    // The question shows in the room and goes to the other agent, in the turn of the one that asks.
+    expect(answer).toBeInstanceOf(Promise)
+    expect(room.roomState().entries).toEqual([
+      {
+        kind: 'question',
+        by: 'Builder',
+        to: 'Checker',
+        text: 'Which files do you change?',
+        time: TIME
+      }
+    ])
+    expect(changes.count).toBe(1)
+    expect(sent.map((message) => message.agent)).toEqual(['Checker'])
+    expect(sent[0].text).toContain('[Question of Builder, an agent of the session]')
+    expect(sent[0].text).toContain('Which files do you change?')
+    expect(sent[0].text).toContain('Your whole reply goes back to Builder')
+    expect(sent[0].expects).toBeUndefined()
+
+    expect(room.messagesAfterAgentTurn('Checker', { outcome: 'done' }, 'Only a.ts.')).toEqual([])
+
+    expect(await answer).toEqual({ text: 'Checker answered:\n<reply>\nOnly a.ts.\n</reply>' })
+    // The answer is in the room as what the other agent wrote.
+    expect(room.roomState().entries.at(-1)).toEqual({
+      kind: 'agent',
+      by: 'Checker',
+      text: 'Only a.ts.',
+      time: TIME
+    })
+  })
+
+  it('says so when the other agent wrote nothing, was stopped, or failed', async () => {
+    const { room } = open()
+
+    const silent = askTool(room, 'Builder', 'what_you_doing', ASK)
+    room.messagesAfterAgentTurn('Checker', { outcome: 'done' }, ' ')
+    expect((await silent).text).toContain('<reply>\n(it wrote nothing)\n</reply>')
+
+    const stopped = askTool(room, 'Builder', 'what_you_doing', ASK)
+    room.messagesAfterAgentTurn('Checker', { outcome: 'stopped' }, '')
+    expect(await stopped).toEqual({
+      text: 'Checker was stopped before it answered. Go on without its answer.',
+      failed: true
+    })
+
+    const failed = askTool(room, 'Builder', 'what_you_doing', ASK)
+    room.messagesAfterAgentTurn('Checker', { outcome: 'failed', error: 'No credit left.' }, '')
+    expect(await failed).toEqual({
+      text: 'Checker could not answer: No credit left. Go on without its answer.',
+      failed: true
+    })
+  })
+
+  it('does not ask an agent that is in a turn: it shows what the app sees of its work', () => {
+    const { room, work, sent } = open()
     work.Checker = { working: true, lastMessage: 'Review a.ts', lastReply: 'Reading a.ts' }
 
-    const answer = callTool(room, 'Builder', 'what_you_doing', { agent: 'checker' })
+    const answer = callTool(room, 'Builder', 'what_you_doing', ASK)
 
     expect(answer.failed).toBeUndefined()
-    expect(answer.text).toContain('the agent was not asked and does not know you looked')
-    expect(answer.text).toContain('Checker is in a turn now: it works on the message below.')
+    expect(answer.text).toContain('Checker is in a turn now, so it was not asked.')
     expect(answer.text).toContain('<message>\nReview a.ts\n</message>')
     expect(answer.text).toContain('What it wrote so far:\n<reply>\nReading a.ts\n</reply>')
-    expect(answer.text).not.toContain('Helper')
+    expect(sent).toEqual([])
+    expect(room.roomState().entries).toEqual([])
   })
 
-  it('shows every other agent when none is named', () => {
-    const { room, work } = open()
-    work.Checker = { working: false, lastMessage: 'Review a.ts', lastReply: '' }
+  it('does not ask an agent that answers a question already, so two agents never wait for each other', () => {
+    const { room, sent } = open()
+    void askTool(room, 'Builder', 'what_you_doing', ASK)
 
-    const { text } = callTool(room, 'Builder', 'what_you_doing')
+    // Another agent asks the same one, and the one that was asked asks back.
+    const second = callTool(room, 'Helper', 'what_you_doing', ASK)
 
-    expect(text).toContain('Checker is in no turn now: it waits for a message.')
-    expect(text).toContain('What it wrote in that turn:\n<reply>\n(nothing)\n</reply>')
-    expect(text).toContain(
-      'Helper is in no turn now: it waits for a message.\nIt got no message yet.'
-    )
-    expect(text).not.toContain('Builder is')
+    expect(second.text).toContain('Checker is in a turn now, so it was not asked.')
+    expect(sent).toHaveLength(1)
   })
 
-  it('cuts what is too long to show', () => {
+  it('cuts what is too long to show', async () => {
     const { room, work } = open()
-    work.Checker = { working: false, lastMessage: 'x'.repeat(MAX_SHOWN_LENGTH + 5), lastReply: '' }
+    work.Checker = { working: true, lastMessage: 'x'.repeat(MAX_SHOWN_LENGTH + 5), lastReply: '' }
 
-    const { text } = callTool(room, 'Builder', 'what_you_doing', { agent: 'Checker' })
+    const { text } = callTool(room, 'Builder', 'what_you_doing', ASK)
 
     expect(text).toContain(`${'x'.repeat(MAX_SHOWN_LENGTH)}\n[… cut here]`)
     expect(text).not.toContain('x'.repeat(MAX_SHOWN_LENGTH + 1))
+
+    const answer = askTool(room, 'Builder', 'what_you_doing', { ...ASK, agent: 'Helper' })
+    room.messagesAfterAgentTurn('Helper', { outcome: 'done' }, 'y'.repeat(MAX_SHOWN_LENGTH + 5))
+    expect((await answer).text).toContain(`${'y'.repeat(MAX_SHOWN_LENGTH)}\n[… cut here]`)
   })
 
-  it('refuses a name that is no other agent of the session', () => {
-    const { room } = open()
+  it('refuses a call without an agent of the session, or without a question', () => {
+    const { room, sent } = open()
 
     for (const agent of ['Nobody', 'Builder']) {
-      const answer = callTool(room, 'Builder', 'what_you_doing', { agent })
+      const answer = callTool(room, 'Builder', 'what_you_doing', { ...ASK, agent })
       expect(answer.failed).toBe(true)
       expect(answer.text).toBe(
-        `No other agent of the session is called "${agent}". The other agents: Checker, Helper.`
+        `Name the agent you ask: no other agent of the session is called "${agent}". The other agents: Checker, Helper.`
       )
     }
-  })
-})
-
-describe('Free: ask_for_help', () => {
-  /** Builder asks Checker and ends its turn: the request waits for the user. */
-  function ask(room: Free, text = 'Review a.ts'): void {
     expect(
-      callTool(room, 'Builder', 'ask_for_help', { agent: 'Checker', request: text }).text
-    ).toContain('Taken. The user sees the request once your turn is over')
-    room.messagesAfterAgentTurn('Builder', { outcome: 'done' }, 'I asked Checker.')
-  }
-
-  it('shows the request to the user only once the turn of the agent is over', () => {
-    const { room } = open()
-
-    callTool(room, 'Builder', 'ask_for_help', { agent: 'Checker', request: 'Review a.ts' })
-    // A later request to the same agent in the turn takes the place of the earlier one.
-    callTool(room, 'Builder', 'ask_for_help', { agent: 'Checker', request: ' Review b.ts ' })
-    callTool(room, 'Builder', 'ask_for_help', { agent: 'Helper', request: 'Run the tests' })
-    expect(room.roomState().helpRequests).toEqual([])
-
-    // However the turn ended.
-    expect(room.messagesAfterAgentTurn('Builder', { outcome: 'stopped' }, '')).toEqual([])
-
-    expect(room.roomState().helpRequests).toEqual([
-      { id: 'h1', from: 'Builder', to: 'Checker', text: 'Review b.ts' },
-      { id: 'h2', from: 'Builder', to: 'Helper', text: 'Run the tests' }
-    ])
-  })
-
-  it('refuses a request without an agent of the session, without words, or while one waits', () => {
-    const { room } = open()
-
-    const nobody = callTool(room, 'Builder', 'ask_for_help', { agent: 'Builder', request: 'Help' })
-    expect(nobody.failed).toBe(true)
-    expect(nobody.text).toContain('no other agent of the session is called "Builder"')
-    const empty = callTool(room, 'Builder', 'ask_for_help', { agent: 'Checker', request: ' ' })
-    expect(empty).toEqual({
-      text: 'The request is empty: say what you need from the other agent.',
+      callTool(room, 'Builder', 'what_you_doing', { agent: 'Checker', question: ' ' })
+    ).toEqual({
+      text: 'The question is empty: say what you want to know.',
       failed: true
     })
-    ask(room)
-    const again = callTool(room, 'Builder', 'ask_for_help', { agent: 'Checker', request: 'More' })
-    expect(again.failed).toBe(true)
-    expect(again.text).toContain('Your earlier request to Checker still waits')
-    // Another agent can still be asked.
-    expect(
-      callTool(room, 'Builder', 'ask_for_help', { agent: 'Helper', request: 'More' }).failed
-    ).toBeUndefined()
-  })
-
-  it('passes the request on when the user says so, and brings the answer back', () => {
-    const { room } = open()
-    ask(room)
-
-    const [passed] = room.messagesAfterHelpAnswer('h1', true)
-
-    expect(passed.agent).toBe('Checker')
-    expect(passed.text).toContain('[Help request of Builder, passed on by the user]')
-    expect(passed.text).toContain('Builder asks for your help:\n\nReview a.ts')
-    expect(passed.text).toContain('Your whole reply goes back to Builder')
-    expect(room.roomState().helpRequests).toEqual([
-      { id: 'h1', from: 'Builder', to: 'Checker', text: 'Review a.ts', passedOn: true }
-    ])
-    // It cannot be answered twice.
-    expect(() => room.messagesAfterHelpAnswer('h1', false)).toThrow(
-      'This help request does not wait any more.'
-    )
-
-    const back = room.messagesAfterAgentTurn('Checker', { outcome: 'done' }, 'It is fine.')
-
-    expect(back).toEqual([
-      {
-        agent: 'Builder',
-        text: '[Answer to your help request to Checker]\n\nYou asked:\nReview a.ts\n\nChecker answered:\nIt is fine.'
-      }
-    ])
-    expect(room.roomState().helpRequests).toEqual([])
-    // A later turn of the agent that helped is no answer to a request.
-    expect(room.messagesAfterAgentTurn('Checker', { outcome: 'done' }, 'Hello')).toEqual([])
-  })
-
-  it('waits until the agent that asked is in no turn before it brings the answer', () => {
-    const { room, work } = open()
-    ask(room)
-    room.messagesAfterHelpAnswer('h1', true)
-    work.Builder.working = true
-
-    expect(room.messagesAfterAgentTurn('Checker', { outcome: 'done' }, 'It is fine.')).toEqual([])
-
-    // Its own turn ends: now it is told, whatever the side of the CLIs still says.
-    const [back] = room.messagesAfterAgentTurn('Builder', { outcome: 'done' }, 'Done.')
-    expect(back.agent).toBe('Builder')
-    expect(back.text).toContain('Checker answered:\nIt is fine.')
-    expect(room.messagesAfterAgentTurn('Builder', { outcome: 'done' }, 'Thanks.')).toEqual([])
-  })
-
-  it('tells the agent that asked when the other could not answer', () => {
-    const { room } = open()
-    ask(room)
-    room.messagesAfterHelpAnswer('h1', true)
-    const [failed] = room.messagesAfterAgentTurn(
-      'Checker',
-      { outcome: 'failed', error: 'No network.' },
-      ''
-    )
-    expect(failed.text).toBe(
-      '[No answer to your help request to Checker]\n\nYou asked:\nReview a.ts\n\nChecker could not answer: No network. Go on without it, or tell the user what you need.'
-    )
-
-    ask(room, 'Again')
-    room.messagesAfterHelpAnswer('h2', true)
-    const [stopped] = room.messagesAfterAgentTurn('Checker', { outcome: 'stopped' }, '')
-    expect(stopped.text).toContain('Checker was stopped before it answered. Go on without it')
-  })
-
-  it('tells the agent that asked when the user declines', () => {
-    const { room } = open()
-    ask(room)
-
-    const [declined] = room.messagesAfterHelpAnswer('h1', false)
-
-    expect(declined).toEqual({
-      agent: 'Builder',
-      text: '[No answer to your help request to Checker]\n\nYou asked:\nReview a.ts\n\nThe user did not pass your request on. Go on without it, or tell the user what you need.'
-    })
-    expect(room.roomState().helpRequests).toEqual([])
-  })
-
-  it('does not pass a request on to an agent that is in a turn', () => {
-    const { room, work } = open()
-    ask(room)
-    work.Checker.working = true
-
-    expect(() => room.messagesAfterHelpAnswer('h1', true)).toThrow(
-      'Checker is in a turn: wait until it has ended, then pass the request on.'
-    )
-    expect(room.roomState().helpRequests[0].passedOn).toBeUndefined()
-  })
-
-  it('lets the user pass a request on again in a kept session opened again', () => {
-    const { room, board } = open()
-    ask(room)
-    room.messagesAfterHelpAnswer('h1', true)
-    const kept = room.roomState()
-
-    const again = new Free({
-      agents: BRIEF.agents.map((agent) => agent.name),
-      whiteboard: board,
-      readAgentWork: () => ({ working: false, lastMessage: '', lastReply: '' }),
-      kept
-    })
-
-    expect(again.roomState().entries).toEqual(kept.entries)
-    expect(again.roomState().helpRequests).toEqual([
-      { id: 'h1', from: 'Builder', to: 'Checker', text: 'Review a.ts' }
-    ])
-    expect(again.messagesAfterHelpAnswer('h1', true)[0].agent).toBe('Checker')
+    expect(sent).toEqual([])
   })
 })
 
@@ -364,7 +287,7 @@ describe('Free: the whiteboard', () => {
     const { room, board } = open()
 
     expect(callTool(room, 'Builder', 'write_note', { text: ' I own a.ts ' }).text).toBe(
-      'Taken. The note is on the whiteboard once your turn is over.'
+      'Taken. The note is on the whiteboard once your turn is over, and every other agent is sent it then.'
     )
     callTool(room, 'Builder', 'write_note', { text: 'Tests run with npm test' })
     expect(board.readNotes()).toEqual([])
@@ -393,7 +316,7 @@ describe('Free: the whiteboard', () => {
     })
   })
 
-  it('tells every agent to read the whiteboard when the user writes a note, and reminds once', () => {
+  it('sends every agent the note the user wrote, and asks for no reading', () => {
     const { room, changes } = open()
 
     const told = room.messagesAfterUserNote(' Use pnpm ')
@@ -402,32 +325,24 @@ describe('Free: the whiteboard', () => {
     expect(changes.count).toBe(1)
     expect(told.map((message) => message.agent)).toEqual(['Builder', 'Checker', 'Helper'])
     expect(told[0].text).toBe(
-      '[Whiteboard changed by the user]\n\nThe user wrote a note on the whiteboard:\nN1. Use pnpm\n\nCall `read_whiteboard` on the `aivengers` server and read the whole whiteboard, then reply with one short line saying that you read it. This message asks for nothing else: start no work because of it alone.'
+      '[Whiteboard changed by the user]\n\nThe user wrote a note on the whiteboard:\nN1. Use pnpm\n\nKeep it in mind in what you do next. This message asks for nothing else: start no work and write no note because of it alone. Reply with one short line saying that you read it.'
     )
-    expect(told[0].expects!.reminder).toBe(
-      'You ended your turn without reading the whiteboard again. The user changed what is on it. Call `read_whiteboard` on the `aivengers` server now, then reply with one short line.'
-    )
-    // Each agent owes its own reading.
-    expect(told[0].expects!.hasAgentAnswered()).toBe(false)
-    callTool(room, 'Builder', 'read_whiteboard')
-    expect(told[0].expects!.hasAgentAnswered()).toBe(true)
-    expect(told[1].expects!.hasAgentAnswered()).toBe(false)
+    // Nothing is owed, so nobody is reminded.
+    expect(told.every((message) => message.expects === undefined)).toBe(true)
   })
 
-  it('asks anew for each change, and no more for the one before', () => {
+  it('sends every agent the note the user removed', () => {
     const { room } = open()
-    const [first] = room.messagesAfterUserNote('Use pnpm')
-    callTool(room, 'Builder', 'read_whiteboard')
+    room.messagesAfterUserNote('Use pnpm')
 
-    const [second] = room.messagesAfterNoteRemoval(1)
+    const [told] = room.messagesAfterNoteRemoval(1)
 
     expect(room.roomState().notes).toEqual([])
-    expect(second.text).toContain(
+    expect(told.text).toContain(
       'The user removed a note from the whiteboard; what it said holds no more:\nN1. By You: Use pnpm'
     )
-    // Who read the whiteboard before has not read this change.
-    expect(second.expects!.hasAgentAnswered()).toBe(false)
-    expect(first.expects!.hasAgentAnswered()).toBe(true)
+    expect(told.text).not.toContain('read_whiteboard')
+    expect(told.expects).toBeUndefined()
     expect(() => room.messagesAfterNoteRemoval(1)).toThrow('This note is not on the whiteboard.')
     expect(() => room.messagesAfterUserNote(' ')).toThrow('The note is empty')
   })
@@ -446,19 +361,42 @@ describe('Free: the whiteboard', () => {
     expect(late.agent).toBe('Checker')
     expect(late.text).toContain('N1. Use pnpm')
     expect(late.text).toContain('N2. No new dependency')
-    expect(late.expects!.hasAgentAnswered()).toBe(false)
-    callTool(room, 'Checker', 'read_whiteboard')
-    expect(late.expects!.hasAgentAnswered()).toBe(true)
     // An agent that was told of the first change is told of the second after its turn.
     const [next] = room.messagesAfterAgentTurn('Builder', { outcome: 'done' }, 'I read it.')
     expect(next.text).not.toContain('N1. Use pnpm')
     expect(next.text).toContain('N2. No new dependency')
   })
 
-  it('does not tell the agents of a note another agent wrote', () => {
-    const { room } = open()
+  it('sends the note of an agent to every other agent once its turn is over, and asks for no reading', () => {
+    const { room, work } = open()
     callTool(room, 'Builder', 'write_note', { text: 'I own a.ts' })
+    callTool(room, 'Builder', 'write_note', { text: 'Tests run with npm test' })
+    work.Helper.working = true
 
-    expect(room.messagesAfterAgentTurn('Builder', { outcome: 'done' }, 'Noted.')).toEqual([])
+    const told = room.messagesAfterAgentTurn('Builder', { outcome: 'done' }, 'Noted.')
+
+    // The one that wrote is not told; one in a turn is told when its turn is over.
+    expect(told.map((message) => message.agent)).toEqual(['Checker'])
+    expect(told[0].text).toContain('[Note added to the whiteboard by Builder]')
+    expect(told[0].text).toContain('N1. I own a.ts')
+    // Both notes of the turn come in one message.
+    expect(told[0].text).toContain('N2. Tests run with npm test')
+    expect(told[0].text).not.toContain('read_whiteboard')
+    // Nothing is owed, so nobody is reminded.
+    expect(told[0].expects).toBeUndefined()
+
+    const later = room.messagesAfterAgentTurn('Helper', { outcome: 'done' }, 'Done.')
+    expect(later.map((message) => message.agent)).toEqual(['Helper'])
+    expect(later[0].text).toContain('N1. I own a.ts')
+  })
+
+  it('sends no note of a turn that wrote none, and none to an agent that is alone', () => {
+    const { room } = open()
+    expect(room.messagesAfterAgentTurn('Builder', { outcome: 'done' }, 'Done.')).toEqual([])
+
+    const alone = open(['Solo'])
+    callTool(alone.room, 'Solo', 'write_note', { text: 'I own a.ts' })
+    expect(alone.room.messagesAfterAgentTurn('Solo', { outcome: 'done' }, 'Noted.')).toEqual([])
+    expect(alone.room.roomState().notes).toHaveLength(1)
   })
 })

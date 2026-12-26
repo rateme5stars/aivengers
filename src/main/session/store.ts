@@ -18,8 +18,8 @@ export interface Saved {
   agents: Record<string, AgentView>
   /** The notes on the whiteboard; absent in a session without any. */
   notes?: Note[]
-  /** The room: what was said in it, and the help requests that waited. */
-  room?: Pick<RoomState, 'entries' | 'helpRequests'>
+  /** The room: what was said in it. */
+  room?: Pick<RoomState, 'entries'>
   updatedAt: string
 }
 

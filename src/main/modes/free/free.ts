@@ -1,5 +1,4 @@
-import { randomUUID } from 'crypto'
-import { USER_NAME, type HelpRequest, type RoomEntry, type RoomState } from '../../../shared/api'
+import { USER_NAME, type RoomEntry, type RoomState } from '../../../shared/api'
 import { RULES_TOOL } from '../../fence/explain'
 import type { AgentWork, TurnEnd } from '../../session/live'
 import { firstMessage } from '../../session/uploads'
@@ -10,15 +9,12 @@ import {
   whiteboardTool,
   type Whiteboard
 } from '../../whiteboard/whiteboard'
-import type { AgentExpectation, AgentMessage, Mode, SessionBrief } from '../mode'
+import type { AgentMessage, Mode, SessionBrief } from '../mode'
 import {
-  ASK_FOR_HELP_TOOL,
   freeBrief,
-  helpAnswer,
-  helpBrief,
-  helpProblem,
+  noteAddedBrief,
   noteChangeBrief,
-  noteChangeReminder,
+  questionBrief,
   recipientsLine,
   WHAT_YOU_DOING_TOOL,
   WRITE_NOTE_TOOL,
@@ -29,7 +25,7 @@ import {
 export const MAX_SHOWN_LENGTH = 4000
 
 /** What the room of a session was at when it was closed, to go on from there. */
-export type KeptRoom = Pick<RoomState, 'entries' | 'helpRequests'>
+export type KeptRoom = Pick<RoomState, 'entries'>
 
 export interface FreeOptions {
   /** The names of the agents, in the order of the session. */
@@ -40,8 +36,6 @@ export interface FreeOptions {
   /** The room as it was when a kept session was closed. */
   kept?: KeptRoom
   now?: () => Date
-  /** A new id for a help request. */
-  newId?: () => string
 }
 
 const refuse = (text: string): ToolAnswer => ({ text, failed: true })
@@ -53,53 +47,48 @@ const cut = (text: string): string =>
  * The free mode: no workflow. The agents know of each other, share one
  * project folder and one whiteboard, and do what the user tells them, as a
  * CLI does in a terminal. The mode says who got each message of the user,
- * lets an agent look at what another is at, and carries a help request from
- * one agent to another once the user passed it on.
+ * and lets an agent ask another one a question while it works: the other
+ * answers in a turn of its own, and both show in the room.
  *
- * As in every mode, nothing an agent hands in with a tool counts before its
- * turn is over: a help request or a note shows once the turn ended.
+ * Nothing an agent hands in with a tool counts before its turn is over: a
+ * note shows once the turn ended. A question is no hand-in: it goes at once,
+ * since the agent that asks waits for the answer in its turn.
  */
 export class Free implements Mode {
   private readonly agents: string[]
   private readonly whiteboard: Whiteboard
   private readonly readAgentWork: (agent: string) => AgentWork
   private readonly now: () => Date
-  private readonly newId: () => string
   private readonly entries: RoomEntry[]
-  /** The help requests that wait for the user, or for the agent they went to. */
-  private readonly helpRequests: HelpRequest[]
-  /** The request each agent works on now, by the name of the agent that helps. */
-  private readonly helping = new Map<string, HelpRequest>()
-  /** What an agent is told once it is in no turn, by its name, with what the last of it asks for. */
-  private readonly waiting = new Map<string, { texts: string[]; expects?: AgentExpectation }>()
-  /** The agents that read the whiteboard since the user last changed it. */
-  private rereadBy = new Set<string>()
+  /** What an agent is told once it is in no turn, by its name. */
+  private readonly waiting = new Map<string, string[]>()
   /** What each agent handed in during the turn it is in, by a key: applied when the turn is over. */
   private readonly held = new Map<string, Map<string, () => void>>()
+  /** The question each agent answers now, by the name of the agent that was asked. */
+  private readonly asked = new Map<string, { from: string; answer: (answer: ToolAnswer) => void }>()
   private tellChange: () => void = () => {}
+  private sendMessages: (messages: AgentMessage[]) => void = () => {}
 
   constructor(options: FreeOptions) {
     this.agents = [...options.agents]
     this.whiteboard = options.whiteboard
     this.readAgentWork = options.readAgentWork
     this.now = options.now ?? (() => new Date())
-    this.newId = options.newId ?? randomUUID
     this.entries = (options.kept?.entries ?? []).map((entry) => ({ ...entry }))
-    // The agent that worked on a request stopped with the session: the user passes it on again.
-    this.helpRequests = (options.kept?.helpRequests ?? []).map(
-      ({ id, from, to, text }): HelpRequest => ({ id, from, to, text })
-    )
   }
 
   listenToChanges(listener: () => void): void {
     this.tellChange = listener
   }
 
+  listenToMessages(listener: (messages: AgentMessage[]) => void): void {
+    this.sendMessages = listener
+  }
+
   /** The room, for the window to show and for the app to keep. */
   roomState(): RoomState {
     return {
       entries: this.entries.map((entry) => ({ ...entry })),
-      helpRequests: this.helpRequests.map((request) => ({ ...request })),
       notes: this.whiteboard.readNotes()
     }
   }
@@ -107,8 +96,7 @@ export class Free implements Mode {
   private toolNames(): RoomToolNames {
     return {
       server: RULES_TOOL.server,
-      look: WHAT_YOU_DOING_TOOL,
-      help: ASK_FOR_HELP_TOOL,
+      ask: WHAT_YOU_DOING_TOOL,
       read: READ_WHITEBOARD_TOOL,
       note: WRITE_NOTE_TOOL
     }
@@ -116,19 +104,12 @@ export class Free implements Mode {
 
   toolsFor(agent: string): AgentTool[] {
     const others = this.agents.filter((name) => name !== agent)
-    const read = whiteboardTool(this.whiteboard)
     const board: AgentTool[] = [
-      {
-        ...read,
-        call: (input) => {
-          this.rereadBy.add(agent)
-          return read.call(input)
-        }
-      },
+      whiteboardTool(this.whiteboard),
       {
         name: WRITE_NOTE_TOOL,
         title: 'Write a note on the whiteboard',
-        description: `Writes a note on the whiteboard, for the user and every agent to read later: a decision, a finding, a file you own for now. One note for each call, ${MAX_NOTE_LENGTH} characters at most. It shows once your turn is over.`,
+        description: `Writes a note on the whiteboard, for the user and every agent: a decision, a finding, a file you own for now. One note for each call, ${MAX_NOTE_LENGTH} characters at most. It shows once your turn is over, and every other agent is sent it then.`,
         inputSchema: {
           type: 'object',
           properties: { text: { type: 'string', description: 'The note.' } },
@@ -137,39 +118,27 @@ export class Free implements Mode {
         call: (input) => this.takeNote(agent, input)
       }
     ]
-    // An agent that is alone has nobody to look at or to ask.
+    // An agent that is alone has nobody to ask.
     if (others.length === 0) return board
     const names = others.map((name) => `"${name}"`).join(', ')
     return [
       {
         name: WHAT_YOU_DOING_TOOL,
-        title: 'See what another agent is at',
-        description: `Shows what another agent of the session is at: whether it works now, the last message it got, and what it wrote since. The app answers from what it sees; the other agent is not disturbed and does not know you looked. Without a name, it shows every other agent. The other agents: ${names}.`,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            agent: { type: 'string', description: 'The name of the agent to look at.' }
-          }
-        },
-        call: (input) => this.showAgentWork(agent, input)
-      },
-      {
-        name: ASK_FOR_HELP_TOOL,
-        title: 'Ask another agent for help',
-        description: `Asks another agent of the session to do something for you. The user sees the request once your turn is over and decides whether it is passed on; the answer of the other agent comes back to you in a later message. One request for each agent at a time. The other agents: ${names}.`,
+        title: 'Ask another agent a question',
+        description: `Asks another agent of the session a question while you work: what it does, what it did, what it knows. It answers in a turn of its own and its answer is the result of this call, so the call lasts as long as the answer takes. An agent that is in a turn is not asked: you get what the app sees of its work instead. The question and the answer show in the room. The other agents: ${names}.`,
         inputSchema: {
           type: 'object',
           properties: {
             agent: { type: 'string', description: 'The name of the agent you ask.' },
-            request: {
+            question: {
               type: 'string',
               description:
-                'What you need from it, with all it must know to do it: it has not read your conversation.'
+                'What you want to know, with all it must know to answer: it has not read your conversation.'
             }
           },
-          required: ['agent', 'request']
+          required: ['agent', 'question']
         },
-        call: (input) => this.takeHelpRequest(agent, input)
+        call: (input) => this.askAgent(agent, input)
       },
       ...board
     ]
@@ -208,45 +177,44 @@ export class Free implements Mode {
     return lines.join('\n')
   }
 
-  private showAgentWork(agent: string, input: Record<string, unknown>): ToolAnswer {
-    const named = input.agent
-    const asked = typeof named === 'string' && named.trim() !== ''
-    const other = this.findOther(agent, named)
-    if (asked && other === undefined) {
-      return refuse(
-        `No other agent of the session is called "${String(named)}". The other agents: ${this.otherNames(agent)}.`
-      )
-    }
-    const shown = other === undefined ? this.agents.filter((name) => name !== agent) : [other]
-    return {
-      text: [
-        'This is what the app sees of the other side; the agent was not asked and does not know you looked.',
-        ...shown.map((name) => this.describeWork(name))
-      ].join('\n\n')
-    }
-  }
-
-  private takeHelpRequest(agent: string, input: Record<string, unknown>): ToolAnswer {
+  /**
+   * Asks another agent the question of an agent, and answers when the other
+   * ended its turn. An agent that is in a turn, or answers a question
+   * already, is not asked: what the app sees of its work is the answer.
+   */
+  private askAgent(
+    agent: string,
+    input: Record<string, unknown>
+  ): ToolAnswer | Promise<ToolAnswer> {
     const to = this.findOther(agent, input.agent)
     if (to === undefined) {
       return refuse(
         `Name the agent you ask: no other agent of the session is called "${String(input.agent ?? '')}". The other agents: ${this.otherNames(agent)}.`
       )
     }
-    const text = typeof input.request === 'string' ? input.request.trim() : ''
-    if (text === '') return refuse('The request is empty: say what you need from the other agent.')
-    if (this.helpRequests.some((one) => one.from === agent && one.to === to)) {
-      return refuse(
-        `Your earlier request to ${to} still waits: one request for each agent at a time. You get a message when it is answered or declined.`
-      )
+    const question = typeof input.question === 'string' ? input.question.trim() : ''
+    if (question === '') return refuse('The question is empty: say what you want to know.')
+    if (this.asked.has(to) || this.readAgentWork(to).working) {
+      return {
+        text: [
+          `${to} is in a turn now, so it was not asked. This is what the app sees of its work; ask again once it has ended if you still need its answer.`,
+          this.describeWork(to)
+        ].join('\n\n')
+      }
     }
-    // A later request to the same agent in the turn takes the place of the earlier one.
-    this.holdUntilTurnEnd(agent, `help:${to}`, () => {
-      this.helpRequests.push({ id: this.newId(), from: agent, to, text })
+    this.entries.push({
+      kind: 'question',
+      by: agent,
+      to,
+      text: question,
+      time: this.now().toISOString()
     })
-    return {
-      text: `Taken. The user sees the request once your turn is over and decides whether ${to} gets it. Do not wait for it in this turn: you get a message when ${to} has answered, or when the user declined.`
-    }
+    this.tellChange()
+    return new Promise((answer) => {
+      // Kept before the message goes: one that cannot go is told as a turn that failed.
+      this.asked.set(to, { from: agent, answer })
+      this.sendMessages([{ agent: to, text: questionBrief(agent, question) }])
+    })
   }
 
   private takeNote(agent: string, input: Record<string, unknown>): ToolAnswer {
@@ -257,14 +225,21 @@ export class Free implements Mode {
     }
     // Each note of a turn is kept: none takes the place of another.
     const key = `note:${this.held.get(agent)?.size ?? 0}`
-    this.holdUntilTurnEnd(agent, key, () => this.whiteboard.writeNote(agent, text))
-    return { text: 'Taken. The note is on the whiteboard once your turn is over.' }
+    this.holdUntilTurnEnd(agent, key, () => {
+      const note = this.whiteboard.writeNote(agent, text)
+      // The others are sent the note itself: none has to read the whiteboard for it.
+      for (const other of this.agents) {
+        if (other !== agent) {
+          this.tellLater(other, noteAddedBrief(agent, `N${note.number}. ${note.text}`))
+        }
+      }
+    })
+    return {
+      text: 'Taken. The note is on the whiteboard once your turn is over, and every other agent is sent it then.'
+    }
   }
 
-  /**
-   * Keeps what an agent handed in until its turn is over. A later one of the
-   * same key in the turn takes the place of the earlier one.
-   */
+  /** Keeps what an agent handed in until its turn is over, by a key of its own. */
   private holdUntilTurnEnd(agent: string, key: string, apply: () => void): void {
     const own = this.held.get(agent) ?? new Map<string, () => void>()
     own.set(key, apply)
@@ -311,50 +286,9 @@ export class Free implements Mode {
     }))
   }
 
-  /**
-   * The messages to send when the user passes a help request on, or declines
-   * it. Throws when the request does not wait, or the agent it is for is in a turn.
-   */
-  messagesAfterHelpAnswer(id: string, passOn: boolean): AgentMessage[] {
-    const request = this.helpRequests.find((one) => one.id === id && !one.passedOn)
-    if (request === undefined) throw new Error('This help request does not wait any more.')
-    if (!passOn) {
-      this.removeHelpRequest(request)
-      this.tellLater(
-        request.from,
-        helpProblem(request.to, request.text, 'The user did not pass your request on.')
-      )
-      this.tellChange()
-      return this.messagesForIdleAgents()
-    }
-    if (this.readAgentWork(request.to).working) {
-      throw new Error(
-        `${request.to} is in a turn: wait until it has ended, then pass the request on.`
-      )
-    }
-    request.passedOn = true
-    this.helping.set(request.to, request)
-    this.tellChange()
-    return [{ agent: request.to, text: helpBrief(request.from, request.text) }]
-  }
-
-  private removeHelpRequest(request: HelpRequest): void {
-    const at = this.helpRequests.indexOf(request)
-    if (at >= 0) this.helpRequests.splice(at, 1)
-  }
-
-  /** Keeps something to tell an agent until it is in no turn, with what it asks for, if anything. */
-  private tellLater(agent: string, text: string, expects?: AgentExpectation): void {
-    const kept = this.waiting.get(agent)
-    this.waiting.set(agent, {
-      texts: [...(kept?.texts ?? []), text],
-      // Of two things asked, the later holds: it is asked of the whiteboard as it is now.
-      ...(expects !== undefined
-        ? { expects }
-        : kept?.expects !== undefined
-          ? { expects: kept.expects }
-          : {})
-    })
+  /** Keeps something to tell an agent until it is in no turn. */
+  private tellLater(agent: string, text: string): void {
+    this.waiting.set(agent, [...(this.waiting.get(agent) ?? []), text])
   }
 
   /**
@@ -363,14 +297,10 @@ export class Free implements Mode {
    */
   private messagesForIdleAgents(ended?: string): AgentMessage[] {
     const messages: AgentMessage[] = []
-    for (const [agent, { texts, expects }] of [...this.waiting]) {
+    for (const [agent, texts] of [...this.waiting]) {
       if (agent !== ended && this.readAgentWork(agent).working) continue
       this.waiting.delete(agent)
-      messages.push({
-        agent,
-        text: texts.join('\n\n'),
-        ...(expects === undefined ? {} : { expects })
-      })
+      messages.push({ agent, text: texts.join('\n\n') })
     }
     return messages
   }
@@ -380,21 +310,24 @@ export class Free implements Mode {
     if (reply.trim() !== '') {
       this.entries.push({ kind: 'agent', by: agent, text: reply, time: this.now().toISOString() })
     }
-    // The turn that ended was the one on a help request: the agent that asked is told.
-    const request = this.helping.get(agent)
-    if (request !== undefined) {
-      this.helping.delete(agent)
-      this.removeHelpRequest(request)
-      this.tellLater(
-        request.from,
+    // The turn that ended was the one on a question: the agent that asked gets its answer.
+    const question = this.asked.get(agent)
+    if (question !== undefined) {
+      this.asked.delete(agent)
+      question.answer(
         end.outcome === 'done'
-          ? helpAnswer(agent, request.text, reply)
-          : helpProblem(
-              agent,
-              request.text,
+          ? {
+              text: [
+                `${agent} answered:`,
+                '<reply>',
+                reply.trim() === '' ? '(it wrote nothing)' : cut(reply),
+                '</reply>'
+              ].join('\n')
+            }
+          : refuse(
               end.outcome === 'stopped'
-                ? `${agent} was stopped before it answered.`
-                : `${agent} could not answer: ${end.error ?? 'its turn failed.'}`
+                ? `${agent} was stopped before it answered. Go on without its answer.`
+                : `${agent} could not answer: ${end.error ?? 'its turn failed.'} Go on without its answer.`
             )
       )
     }
@@ -403,29 +336,20 @@ export class Free implements Mode {
   }
 
   /**
-   * Tells every agent that the user changed the whiteboard: each is to read
-   * it again, and is reminded once when it does not. An agent in a turn is
+   * Tells every agent that the user changed the whiteboard, with the note it
+   * is about: none has to read the whiteboard for it. An agent in a turn is
    * told when its turn is over.
    */
   private messagesAfterBoardChange(what: string, note: string): AgentMessage[] {
-    // Each change is read anew: who read the whiteboard before has not read this one.
-    const reread = new Set<string>()
-    this.rereadBy = reread
-    const text = noteChangeBrief(what, note, this.toolNames())
-    for (const agent of this.agents) {
-      this.tellLater(agent, text, {
-        // A later change asks anew, with its own message.
-        hasAgentAnswered: () => this.rereadBy !== reread || reread.has(agent),
-        reminder: noteChangeReminder(this.toolNames())
-      })
-    }
+    const text = noteChangeBrief(what, note)
+    for (const agent of this.agents) this.tellLater(agent, text)
     this.tellChange()
     return this.messagesForIdleAgents()
   }
 
   /**
    * The messages to send when the user writes a note on the whiteboard: every
-   * agent is told to read it. Throws when the note is empty or too long.
+   * agent is sent it. Throws when the note is empty or too long.
    */
   messagesAfterUserNote(text: string): AgentMessage[] {
     const note = this.whiteboard.writeNote(USER_NAME, text)

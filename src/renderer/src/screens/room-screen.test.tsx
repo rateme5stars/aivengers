@@ -1,14 +1,7 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type {
-  AgentCatalog,
-  ClosedPath,
-  FolderEntry,
-  RoomState,
-  Session,
-  SessionSnapshot
-} from '@shared/api'
+import type { AgentCatalog, RoomState, Session, SessionSnapshot } from '@shared/api'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { RoomScreen } from './room-screen'
@@ -53,11 +46,8 @@ const api = {
   }),
   sessionRoom: vi.fn(async (): Promise<RoomState | null> => null),
   sendRoomMessage: vi.fn(async () => {}),
-  answerHelpRequest: vi.fn(async () => {}),
   writeNote: vi.fn(async () => {}),
   removeNote: vi.fn(async () => {}),
-  listFolder: vi.fn<(project: string, path: string) => Promise<FolderEntry[]>>(async () => []),
-  closedPaths: vi.fn(async (): Promise<ClosedPath[]> => []),
   stopAgent: vi.fn(async () => {}),
   configureAgent: vi.fn(async () => {}),
   answerPermission: vi.fn(async () => {}),
@@ -83,7 +73,6 @@ function show(shown: Session = session): { onClose: ReturnType<typeof vi.fn> } {
 
 const room = (more: Partial<RoomState> = {}): RoomState => ({
   entries: [],
-  helpRequests: [],
   notes: [],
   ...more
 })
@@ -136,7 +125,7 @@ describe('RoomScreen', () => {
     expect(third).toHaveTextContent('to Checker')
   })
 
-  it('sends a message to every agent, or to those the user chose', async () => {
+  it('sends a message that names nobody, or "@all", to every agent', async () => {
     const user = userEvent.setup()
     show()
     const field = screen.getByRole('textbox', { name: 'Message to the room' })
@@ -148,18 +137,17 @@ describe('RoomScreen', () => {
       'Add a test.'
     )
     expect(field).toHaveValue('')
+    // There is no row of agents to choose from: the names are written in the message.
+    expect(screen.queryByRole('group', { name: 'Who gets the message' })).not.toBeInTheDocument()
 
-    const to = screen.getByRole('group', { name: 'Who gets the message' })
-    expect(within(to).getByRole('button', { name: 'Every agent' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    await user.click(within(to).getByRole('button', { name: 'To Builder' }))
-    await user.type(field, 'Review it.{Enter}')
-    expect(api.sendRoomMessage).toHaveBeenLastCalledWith('free-1', ['Checker'], 'Review it.')
+    await user.type(field, '@all Review it. @checker then run the tests{Escape}{Enter}')
+    expect(api.sendRoomMessage.mock.calls.slice(-2)).toEqual([
+      ['free-1', ['Builder'], 'Review it.'],
+      ['free-1', ['Checker'], 'Review it.\n\nthen run the tests']
+    ])
   })
 
-  it('sends to the agent a message names at its start, whoever is chosen', async () => {
+  it('sends to the agent a message names at its start', async () => {
     const user = userEvent.setup()
     show()
 
@@ -182,14 +170,14 @@ describe('RoomScreen', () => {
       within(names)
         .getAllByRole('option')
         .map((one) => one.textContent)
-    ).toEqual(['Builder', 'Checker'])
-    expect(within(names).getByRole('option', { name: 'Builder' })).toHaveAttribute(
+    ).toEqual(['all', 'Builder', 'Checker'])
+    expect(within(names).getByRole('option', { name: 'all' })).toHaveAttribute(
       'aria-selected',
       'true'
     )
 
     // The keys move among the names; Enter takes the one they are on, and sends nothing.
-    await user.keyboard('{ArrowDown}{Enter}')
+    await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
     expect(field).toHaveValue('@Checker ')
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     expect(api.sendRoomMessage).not.toHaveBeenCalled()
@@ -304,71 +292,12 @@ describe('RoomScreen', () => {
     expect(
       await screen.findByText('Checker is in a turn: wait, or send to the others.')
     ).toBeInTheDocument()
-
-    // Nobody chosen: nothing goes either.
-    const to = screen.getByRole('group', { name: 'Who gets the message' })
-    await user.click(within(to).getByRole('button', { name: 'Every agent' }))
-    await user.type(field, '{Enter}')
-    expect(api.sendRoomMessage).not.toHaveBeenCalled()
-    expect(await screen.findByText('Choose the agents the message is for.')).toBeInTheDocument()
   })
 
-  it('offers no choice of agents when one agent is alone', () => {
+  it('offers no names when one agent is alone', () => {
     show({ ...session, agents: [session.agents[0]] })
 
-    expect(screen.queryByRole('group', { name: 'Who gets the message' })).not.toBeInTheDocument()
     expect(screen.getByPlaceholderText('Message Builder…')).toBeInTheDocument()
-  })
-
-  it('shows the help requests, and passes one on or declines it', async () => {
-    const user = userEvent.setup()
-    show()
-    act(() =>
-      pushRoom(
-        'free-1',
-        room({
-          helpRequests: [
-            { id: 'h1', from: 'Builder', to: 'Checker', text: 'Review a.ts' },
-            { id: 'h2', from: 'Checker', to: 'Builder', text: 'Run it', passedOn: true }
-          ]
-        })
-      )
-    )
-
-    expect(screen.getByText('Builder asks Checker for help')).toBeInTheDocument()
-    expect(screen.getByText('Review a.ts')).toBeInTheDocument()
-    expect(
-      screen.getByText('Passed on: Builder works on it, and its answer goes back to Checker.')
-    ).toBeInTheDocument()
-    // Only the request that waits counts for the user.
-    expect(screen.getByRole('navigation', { name: 'Session views' })).toHaveTextContent('Room1')
-
-    await user.click(
-      screen.getByRole('button', { name: 'Pass the request of Builder on to Checker' })
-    )
-    expect(api.answerHelpRequest).toHaveBeenLastCalledWith('free-1', 'h1', true)
-    await user.click(
-      screen.getByRole('button', { name: 'Decline the request of Builder to Checker' })
-    )
-    expect(api.answerHelpRequest).toHaveBeenLastCalledWith('free-1', 'h1', false)
-  })
-
-  it('does not pass a request on to an agent that is in a turn', () => {
-    show()
-    act(() =>
-      pushRoom(
-        'free-1',
-        room({ helpRequests: [{ id: 'h1', from: 'Builder', to: 'Checker', text: 'Review a.ts' }] })
-      )
-    )
-    working('Checker')
-
-    expect(
-      screen.getByRole('button', { name: 'Pass the request of Builder on to Checker' })
-    ).toBeDisabled()
-    expect(
-      screen.getByText('Checker is in a turn: it can take the request once it has ended.')
-    ).toBeInTheDocument()
   })
 
   it('ignores the room of another session', () => {
@@ -443,77 +372,25 @@ describe('RoomScreen', () => {
     expect(api.sendRoomMessage).toHaveBeenLastCalledWith('free-1', ['Checker'], 'Review it.')
   })
 
-  it('shows the files of the project as a tree, and strikes through what is closed to the agents', async () => {
-    const user = userEvent.setup()
-    api.listFolder.mockImplementation(async (_project, path): Promise<FolderEntry[]> =>
-      path === ''
-        ? [
-            { name: 'private', path: 'private', dir: true },
-            { name: 'src', path: 'src', dir: true },
-            { name: '.env', path: '.env', dir: false, secret: true },
-            { name: 'README.md', path: 'README.md', dir: false }
-          ]
-        : path === 'private'
-          ? [{ name: 'notes.md', path: 'private/notes.md', dir: false }]
-          : [{ name: 'app.ts', path: 'src/app.ts', dir: false }]
-    )
-    api.closedPaths.mockResolvedValue([{ path: 'private', why: 'Mine' }])
+  it('shows what one agent asked another, with who was asked', () => {
     show()
-
-    await user.click(screen.getByRole('button', { name: 'Workspace' }))
-
-    const tree = await screen.findByRole('tree', { name: 'The files of the project' })
-    expect(api.listFolder).toHaveBeenCalledWith('/work/my-site', '')
-    const struck = (name: string): boolean =>
-      within(tree).getByText(name).className.includes('line-through')
-    await waitFor(() => expect(struck('private')).toBe(true))
-    expect(struck('.env')).toBe(true)
-    expect(struck('src')).toBe(false)
-    expect(struck('README.md')).toBe(false)
-    // Why each is closed is said in words too.
-    expect(within(tree).getByText('You closed it to the agents: Mine')).toBeInTheDocument()
-    expect(
-      within(tree).getByText('Closed to the agents: its name says it holds a secret.')
-    ).toBeInTheDocument()
-
-    // A folder is read when it is opened; what lies in a closed folder is closed with it.
-    await user.click(within(tree).getByRole('button', { name: /^private/ }))
-    expect(await within(tree).findByText('notes.md')).toBeInTheDocument()
-    expect(struck('notes.md')).toBe(true)
-    await user.click(within(tree).getByRole('button', { name: /^src/ }))
-    expect(await within(tree).findByText('app.ts')).toBeInTheDocument()
-    expect(struck('app.ts')).toBe(false)
-  })
-
-  it('reads the open folders again when a turn ends, and when the user asks', async () => {
-    const user = userEvent.setup()
-    api.listFolder.mockResolvedValue([{ name: 'a.txt', path: 'a.txt', dir: false }])
-    show()
-    await user.click(screen.getByRole('button', { name: 'Workspace' }))
-    expect(await screen.findByText('a.txt')).toBeInTheDocument()
-
-    api.listFolder.mockResolvedValue([
-      { name: 'a.txt', path: 'a.txt', dir: false },
-      { name: 'made.txt', path: 'made.txt', dir: false }
-    ])
     act(() =>
-      push({
-        session: session.id,
-        version: version++,
-        agents: {
-          Builder: {
-            status: 'waiting',
-            activity: [{ kind: 'turn_end' }],
-            setting: { model: 'm', effort: '', mode: '' }
-          }
-        }
-      })
+      pushRoom(
+        session.id,
+        room({
+          entries: [
+            { kind: 'question', by: 'Builder', to: 'Checker', text: 'Which files?', time: '' },
+            { kind: 'agent', by: 'Checker', text: 'Only a.ts.', time: '' }
+          ]
+        })
+      )
     )
-    expect(await screen.findByText('made.txt')).toBeInTheDocument()
 
-    api.listFolder.mockResolvedValue([])
-    await user.click(screen.getByRole('button', { name: 'Read the files again' }))
-    expect(await screen.findByText('The project folder is empty.')).toBeInTheDocument()
+    const said = within(screen.getByRole('log', { name: 'Room' })).getAllByRole('listitem')
+    expect(said[0]).toHaveTextContent('Builder')
+    expect(said[0]).toHaveTextContent('asks Checker')
+    expect(said[0]).toHaveTextContent('Which files?')
+    expect(said[1]).toHaveTextContent('Only a.ts.')
   })
 
   it('closes the session from the foot of the sidebar', async () => {

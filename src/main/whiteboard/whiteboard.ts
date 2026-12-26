@@ -73,7 +73,7 @@ export function whiteboardTool(board: Whiteboard): AgentTool {
     name: READ_WHITEBOARD_TOOL,
     title: 'Read the whiteboard',
     description:
-      'The whiteboard of the session, which the user and every agent see: the notes they left for everyone. Call it when you are told the user changed it, and whenever you need what was noted or decided.',
+      'The whiteboard of the session, which the user and every agent see: the notes they left for everyone. Call it when the user tells you to look at it, and whenever you need the whole picture of what was noted or decided.',
     inputSchema: { type: 'object', properties: {} },
     call: () => ({ text: board.readAsText() })
   }

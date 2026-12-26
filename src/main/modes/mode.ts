@@ -26,8 +26,8 @@ export interface SessionBrief {
  */
 export interface AgentExpectation {
   /** Whether the agent did what the message asks; asked when its turn ended. */
-  hasAgentAnswered(): boolean
-  /** What the agent is told, once, when its turn ended well and it did not. */
+  isMet(): boolean
+  /** What the agent is told each time its turn ended well and it did not, a few times at most. */
   reminder: string
 }
 
@@ -43,7 +43,8 @@ export interface AgentMessage {
 /**
  * A way to work in a session: the rules of the game. A mode decides what is
  * said, to whom and when; it sends nothing itself. The orchestrator asks it
- * at each moment below and sends what it answers.
+ * at each moment below and sends what it answers, and sends what the mode
+ * hands it between those moments.
  */
 export interface Mode {
   /** The tools one agent has beside the rules of the fence, by the name of the agent. */
@@ -54,7 +55,7 @@ export interface Mode {
    * The messages to send when one agent ended its turn: it is done, it
    * failed, or it was stopped. `reply` is all it wrote in that turn. A turn
    * that ended well without what its message expected is not told here at
-   * once: the agent is reminded first, and the turn told is that of the reminder.
+   * once: the agent is reminded first, and the turn told is that of the last reminder.
    */
   messagesAfterAgentTurn(agent: string, end: TurnEnd, reply: string): AgentMessage[]
   /**
@@ -63,4 +64,10 @@ export interface Mode {
    * orchestrator listens: every event of the session goes through it.
    */
   listenToChanges(listener: () => void): void
+  /**
+   * Calls `listener` with messages that come at no moment above, such as
+   * when an agent asks another one with a tool. The orchestrator listens and
+   * sends them; one that cannot go is told as a turn that failed.
+   */
+  listenToMessages(listener: (messages: AgentMessage[]) => void): void
 }

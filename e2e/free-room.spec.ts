@@ -6,7 +6,7 @@ import { addFakeAgents, installFakeAgy, launch, makeHome } from './app'
 // A session: no workflow. Two of the fake agy know of each other, do
 // what the user tells them in the room, and work on the folder as it is.
 
-test('a session: the room, a help request the user passes on, the notes, and files the agents change', async () => {
+test('a session: the room, a question of one agent to another, the notes, and files the agents change', async () => {
   test.setTimeout(120_000)
   const home = await makeHome()
   const project = await home.folder('tea-shop')
@@ -45,45 +45,50 @@ test('a session: the room, a help request the user passes on, the notes, and fil
     await page.getByRole('textbox', { name: 'New note' }).fill('Use pnpm')
     await page.getByRole('button', { name: 'Write note' }).click()
     await expect(notes.getByText('Use pnpm')).toBeVisible()
-    // Every agent is told to read the whiteboard again, and does.
-    await page.getByRole('button', { name: 'Room' }).click()
-    await expect(room.getByText('I read the whiteboard.')).toHaveCount(2)
-    expect((await agy.asked()).filter((line) => line === 'board 3 notes')).toHaveLength(2)
-    await page.getByRole('button', { name: 'Whiteboard' }).click()
+    // Every agent is sent the note of the user, and none has to read the whiteboard for it.
+    await expect
+      .poll(async () =>
+        (await agy.asked()).filter((line) => line === 'prompt [Whiteboard changed by the user]')
+      )
+      .toHaveLength(2)
     await page.getByRole('button', { name: 'Remove note 1' }).click()
     await expect(notes.getByText('I own a.txt')).toHaveCount(1)
+    await expect
+      .poll(async () =>
+        (await agy.asked()).filter((line) => line === 'prompt [Whiteboard changed by the user]')
+      )
+      .toHaveLength(4)
+    // An agent reads the whole whiteboard when the user tells it to.
     await page.getByRole('button', { name: 'Room' }).click()
-    await expect(room.getByText('I read the whiteboard.')).toHaveCount(4)
-    expect((await agy.asked()).filter((line) => line === 'board 2 notes')).toHaveLength(2)
-
-    // 4. A message that names one agent goes to it alone. It asks the other for help:
-    //    nothing goes on until the user passes the request on, and the answer comes back.
-    await page.getByRole('button', { name: 'Room' }).click()
-    await field.fill('@Antigravity 1 ask for help')
+    await field.fill('@Antigravity 1 look at the whiteboard')
     await field.press('Enter')
-    await expect(page.getByText('Antigravity 1 asks Antigravity 2 for help')).toBeVisible()
-    expect(await agy.asked()).toContain('prompt [From the user, to you only]')
-    expect((await agy.asked()).filter((line) => line.startsWith('prompt [Help request'))).toEqual(
-      []
-    )
-    await page
-      .getByRole('button', { name: 'Pass the request of Antigravity 1 on to Antigravity 2' })
-      .click()
-    await expect(room.getByText('It is fine.')).toBeVisible()
-    await expect(room.getByText('Thanks.')).toBeVisible()
-    await expect(page.getByText('Antigravity 1 asks Antigravity 2 for help')).toHaveCount(0)
-    expect(await agy.asked()).toContain(
-      'prompt [Help request of Antigravity 1, passed on by the user]'
-    )
-    expect(await agy.asked()).toContain('prompt [Answer to your help request to Antigravity 2]')
+    await expect(room.getByText('I read the whiteboard.')).toBeVisible()
+    expect(await agy.asked()).toContain('board 2 notes')
 
-    // 5. An agent sees what the other is at, without disturbing it.
+    // 4. A message that names one agent goes to it alone. It asks the other a question
+    //    while it works: the other answers in a turn of its own, and both show in the room.
+    await page.getByRole('button', { name: 'Room' }).click()
     await field.fill('@Antigravity 2 what do the others do?')
     await field.press('Enter')
-    await expect(room.getByText('I looked.')).toBeVisible()
+    await expect.poll(() => agy.asked()).toContain('prompt [From the user, to you only]')
+    await expect(room.getByText('I asked.')).toBeVisible()
+    await expect(room.getByText('asks Antigravity 1')).toBeVisible()
+    await expect(room.getByText('Which file do you change?')).toBeVisible()
+    await expect(room.getByText('Only a.txt.')).toBeVisible()
     expect(await agy.asked()).toContain(
-      'look Antigravity 1 is in no turn now: it waits for a message.'
+      'prompt [Question of Antigravity 2, an agent of the session]'
     )
+    expect(await agy.asked()).toContain(
+      'asked Antigravity 1 answered: | <reply> | Only a.txt. | </reply>'
+    )
+
+    // 5. An agent writes a note: the other agent is sent the note itself when the turn is over.
+    await field.fill('@Antigravity 1 leave a note')
+    await field.press('Enter')
+    await expect
+      .poll(() => agy.asked())
+      .toContain('prompt [Note added to the whiteboard by Antigravity 1]')
+    expect(await agy.asked()).toContain('note taken')
 
     // 6. The agents change the files of the project; what was there stays.
     if (process.platform === 'darwin' || process.platform === 'linux') {
@@ -98,7 +103,7 @@ test('a session: the room, a help request the user passes on, the notes, and fil
     const kept = page.getByRole('list', { name: 'Sessions of this project' })
     await expect(kept.getByText('Free session')).toBeVisible()
     await kept.getByRole('button', { name: 'Open' }).click()
-    await expect(page.getByRole('log', { name: 'Room' }).getByText('Thanks.')).toBeVisible()
+    await expect(page.getByRole('log', { name: 'Room' }).getByText('I asked.')).toBeVisible()
     await page.getByRole('button', { name: 'Whiteboard' }).click()
     await expect(page.getByRole('list', { name: 'Notes' }).getByText('Use pnpm')).toBeVisible()
   } finally {

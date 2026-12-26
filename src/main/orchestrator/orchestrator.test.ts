@@ -3,7 +3,7 @@ import type { Session } from '../../shared/api'
 import type { AgentRoad, Listener } from '../session/agent'
 import { LiveSession, type Opener } from '../session/live'
 import type { AgentMessage, Mode, SessionBrief } from '../modes/mode'
-import { Orchestrator } from './orchestrator'
+import { MAX_REMINDERS, Orchestrator } from './orchestrator'
 
 const SESSION: Session = {
   id: 'session-1',
@@ -33,7 +33,7 @@ function running(): {
   /** What the mode answers the next time it is asked; taken once. */
   next: { afterAgentTurn: AgentMessage[] }
   /** How often the orchestrator passed on that the mode changed, and how the mode says so. */
-  changed: { count: number; tell: () => void }
+  changed: { count: number; tell: () => void; send: (messages: AgentMessage[]) => void }
   /** What the mode was told of the turns that ended, in order: "Planner done: <reply>". */
   told: string[]
 } {
@@ -44,7 +44,11 @@ function running(): {
   >()
   const told: string[] = []
   const next = { afterAgentTurn: [] as AgentMessage[] }
-  const changed = { count: 0, tell: (): void => {} }
+  const changed = {
+    count: 0,
+    tell: (): void => {},
+    send: (() => {}) as (messages: AgentMessage[]) => void
+  }
   const road = { stopTurn: vi.fn(async () => {}), closeCli: vi.fn() }
   const listeners = new Map<string, Listener>()
   const open: Opener = async (agent, _cwd, listen) => {
@@ -70,7 +74,8 @@ function running(): {
       told.push(`${agent} ${end.outcome}: ${reply}`)
       return next.afterAgentTurn.splice(0)
     },
-    listenToChanges: (listener) => (changed.tell = listener)
+    listenToChanges: (listener) => (changed.tell = listener),
+    listenToMessages: (listener) => (changed.send = listener)
   }
   const lead = new Orchestrator(live, mode, () => (changed.count += 1))
   const finishTurn = async (agent: string, error?: string): Promise<void> => {
@@ -237,15 +242,17 @@ describe('Orchestrator', () => {
       {
         agent: 'Planner',
         text: 'Hand it in.',
-        expects: { hasAgentAnswered: () => answered.now, reminder: 'You handed in nothing.' }
+        expects: { isMet: () => answered.now, reminder: 'You handed in nothing.' }
       }
     ])
     await settle()
     return { ...session, answered }
   }
 
-  it('reminds an agent once when its turn ends well without what its message expected', async () => {
+  it('reminds an agent when its turn ends well without what its message expected, three times at most', async () => {
     const { lead, sent, told, finishTurn } = await expecting()
+    const reminders = (): number =>
+      sent.filter(([, text]) => text === 'You handed in nothing.').length
 
     await finishTurn('Planner')
 
@@ -254,9 +261,16 @@ describe('Orchestrator', () => {
     expect(told).toEqual([])
     expect(lead.listAgentsInTurn()).toEqual(['Planner'])
 
-    // Still nothing after the reminder: the mode is told, and nobody is reminded again.
+    // Still nothing: it is reminded again, up to three times in all.
     await finishTurn('Planner')
-    expect(sent.filter(([, text]) => text === 'You handed in nothing.')).toHaveLength(1)
+    expect(reminders()).toBe(2)
+    await finishTurn('Planner')
+    expect(reminders()).toBe(MAX_REMINDERS)
+    expect(told).toEqual([])
+
+    // Still nothing after the last reminder: the mode is told, and nobody is reminded again.
+    await finishTurn('Planner')
+    expect(reminders()).toBe(3)
     expect(told[0]).toBe('Planner done: ')
     expect(lead.listAgentsInTurn()).toEqual([])
   })
@@ -308,6 +322,28 @@ describe('Orchestrator', () => {
     lead.closeSession()
     changed.tell()
     expect(changed.count).toBe(1)
+  })
+
+  it('sends the messages the mode hands it between two moments, and tells one that cannot go as a turn that failed', async () => {
+    const { lead, sent, told, changed, finishTurn } = running()
+    lead.sendModeMessages([{ agent: 'Planner', text: 'Work' }])
+    await settle()
+
+    // The mode hands a message over while an agent works, such as a question of that agent.
+    changed.send([{ agent: 'Critic', text: 'A question' }])
+    await settle()
+    expect(sent.at(-1)).toEqual(['Critic', 'A question'])
+    await finishTurn('Critic')
+    expect(told.at(-1)).toBe('Critic done: ')
+
+    // One for an agent that is in a turn cannot go: the mode is told at once.
+    changed.send([{ agent: 'Planner', text: 'Another' }])
+    expect(told.at(-1)).toMatch(/^Planner failed: /)
+
+    lead.closeSession()
+    changed.send([{ agent: 'Critic', text: 'Too late' }])
+    await settle()
+    expect(sent.at(-1)).toEqual(['Critic', 'A question'])
   })
 
   it('stops the turn of an agent', async () => {

@@ -1,6 +1,9 @@
 import type { AgentExpectation, AgentMessage, Mode, SessionBrief } from '../modes/mode'
 import type { LiveSession, TurnEnd } from '../session/live'
 
+/** How many times an agent is reminded of what one message expected, at most. */
+export const MAX_REMINDERS = 3
+
 /**
  * Leads a session that runs: all that is said to an agent goes through it.
  * It is given the session on the side of the CLIs, takes each agent from it
@@ -9,14 +12,15 @@ import type { LiveSession, TurnEnd } from '../session/live'
  *
  * What is said, to whom and when, the mode decides: the orchestrator asks the
  * mode when the session starts and when one agent ends its turn, and sends
- * what the mode answers. It also passes on what the user does, and what the
+ * what the mode answers, as it sends what the mode hands it in between. It also passes on what the user does, and what the
  * mode says changed: what an agent hands in with a tool of the app reaches
  * the mode first, and the mode tells the orchestrator, so that every event of
  * the session goes through it.
  *
  * A message of the mode may say what the agent owes by the end of its turn.
  * When the turn ends well without it, the orchestrator reminds the agent
- * once before it tells the mode: whether the agent did, the mode answers.
+ * before it tells the mode, three times at most: whether the agent did, the
+ * mode answers.
  *
  * It follows every turn it starts. What an agent wrote it keeps no copy of:
  * it reads it from the LiveSession.
@@ -26,9 +30,9 @@ export class Orchestrator {
   private readonly agentsInTurn = new Set<string>()
   /**
    * What each agent in a turn owes by the end of it, when its message asked
-   * for something, and whether the agent was reminded of it already.
+   * for something, and how many times the agent was reminded of it.
    */
-  private readonly owed = new Map<string, { expectation: AgentExpectation; reminded: boolean }>()
+  private readonly owed = new Map<string, { expectation: AgentExpectation; reminders: number }>()
   private sessionClosed = false
 
   /**
@@ -42,6 +46,9 @@ export class Orchestrator {
   ) {
     mode.listenToChanges(() => {
       if (!this.sessionClosed) onModeChange()
+    })
+    mode.listenToMessages((messages) => {
+      if (!this.sessionClosed) this.sendMessages(messages)
     })
   }
 
@@ -87,7 +94,7 @@ export class Orchestrator {
     for (const { agent, text, expects } of messages) {
       try {
         this.startAgentTurn(agent, text)
-        if (expects !== undefined) this.owed.set(agent, { expectation: expects, reminded: false })
+        if (expects !== undefined) this.owed.set(agent, { expectation: expects, reminders: 0 })
       } catch (error) {
         const end: TurnEnd = {
           outcome: 'failed',
@@ -109,23 +116,26 @@ export class Orchestrator {
   }
 
   /**
-   * Reminds an agent, once, when its turn ended well without what its
+   * Reminds an agent when its turn ended well without what its
    * message expected: it gets a turn more, and the mode is not told of the
    * one that ended. A turn that failed or was stopped is not reminded: the
-   * agent did not forget, it could not. Returns whether it reminded.
+   * agent did not forget, it could not. After `MAX_REMINDERS` reminders the
+   * turn counts as it ended. Returns whether it reminded.
    */
   private remindAgent(agent: string, end: TurnEnd): boolean {
     const owed = this.owed.get(agent)
     this.owed.delete(agent)
-    if (owed === undefined || owed.reminded || end.outcome !== 'done') return false
-    if (owed.expectation.hasAgentAnswered()) return false
+    if (owed === undefined || owed.reminders >= MAX_REMINDERS || end.outcome !== 'done') {
+      return false
+    }
+    if (owed.expectation.isMet()) return false
     try {
       this.startAgentTurn(agent, owed.expectation.reminder)
     } catch {
       // A reminder that cannot go leaves the turn as it ended.
       return false
     }
-    this.owed.set(agent, { expectation: owed.expectation, reminded: true })
+    this.owed.set(agent, { expectation: owed.expectation, reminders: owed.reminders + 1 })
     return true
   }
 

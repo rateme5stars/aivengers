@@ -50,6 +50,24 @@ describe('splitByMentions', () => {
     ])
   })
 
+  it('gives every agent what follows "@all", and each named agent its own part after it', () => {
+    expect(splitByMentions('@all run the tests', NAMES)).toEqual([
+      { to: ['Claude Code 1', 'Codex 1', 'Codex 10'], text: 'run the tests' }
+    ])
+    expect(splitByMentions('@All do A @Codex 1 do B', NAMES)).toEqual([
+      { to: ['Claude Code 1', 'Codex 10'], text: 'do A' },
+      { to: ['Codex 1'], text: 'do A\n\ndo B' }
+    ])
+    // Named beside "@all", an agent still gets the words once.
+    expect(splitByMentions('@all @Codex 1 do A', NAMES)).toEqual([
+      { to: ['Claude Code 1', 'Codex 1', 'Codex 10'], text: 'do A' }
+    ])
+    expect(() => splitByMentions('@Codex 1 do A @all', NAMES)).toThrow(
+      'Write what every agent should do after the name.'
+    )
+    expect(splitByMentions('@allow it', NAMES)).toEqual([])
+  })
+
   it('refuses a name with nothing after it', () => {
     expect(() => splitByMentions('@Codex 1', NAMES)).toThrow(
       'Write what Codex 1 should do after the name.'

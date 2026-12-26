@@ -1,9 +1,7 @@
 import type { AgentBrief, SessionBrief } from '../mode'
 
-/** The tool an agent looks at what another agent is at with. */
+/** The tool an agent asks another agent a question with, while it works. */
 export const WHAT_YOU_DOING_TOOL = 'what_you_doing'
-/** The tool an agent asks another agent to do something with. */
-export const ASK_FOR_HELP_TOOL = 'ask_for_help'
 /** The tool an agent writes a note on the whiteboard with. */
 export const WRITE_NOTE_TOOL = 'write_note'
 
@@ -11,10 +9,8 @@ export const WRITE_NOTE_TOOL = 'write_note'
 export interface RoomToolNames {
   /** The server of the app that has them. */
   server: string
-  /** Looks at what another agent is at. */
-  look: string
-  /** Asks another agent for help. */
-  help: string
+  /** Asks another agent a question. */
+  ask: string
   /** Reads the whiteboard. */
   read: string
   /** Writes a note on the whiteboard. */
@@ -29,8 +25,8 @@ export interface RoomToolNames {
 export function freeBrief(agent: AgentBrief, brief: SessionBrief, tools: RoomToolNames): string {
   const others = brief.agents.filter((one) => one.name !== agent.name)
   const whiteboard = [
-    `- \`${tools.read}\`: reads the whiteboard, the notes the user and the agents left for everyone.`,
-    `- \`${tools.note}\`: writes a note there, for what the others should know later: a decision, a finding, a file you own for now. Keep a note short.`
+    `- \`${tools.note}\`: writes a note on the whiteboard, for what the others should know: a decision, a finding, a file you own for now. Keep a note short. Every other agent is sent your note when your turn ends, as you are sent theirs.`,
+    `- \`${tools.read}\`: reads the whole whiteboard, every note the user and the agents left. Call it when you need the whole picture, or when the user tells you to look at the whiteboard.`
   ]
   const ending = [
     `- Call the \`rules\` tool on the \`${tools.server}\` server to see what you may read and write here.`,
@@ -64,8 +60,7 @@ export function freeBrief(agent: AgentBrief, brief: SessionBrief, tools: RoomToo
     '- When you end a turn in which you changed files, name the files you changed.',
     '',
     `Tools of the app, on the \`${tools.server}\` server:`,
-    `- \`${tools.look}\`: shows what another agent is at: whether it works now, the last message it got, and what it wrote since. Call it when you need to know what another agent does or did, before you change what it may be working on. The other agent is not disturbed.`,
-    `- \`${tools.help}\`: asks another agent to do something for you. The user sees the request first and decides whether it is passed on; the answer comes back to you in a later message. Use it when another agent is better placed for a part of the work, and say exactly what you need.`,
+    `- \`${tools.ask}\`: asks another agent a question while you work: what it does, what it did, what it knows. It answers in a turn of its own, and its answer is the result of your call. Call it when you need to know that before you change what it may be working on, and say all it must know to answer: it has not read your conversation. An agent that is in a turn is not asked: you get what the app sees of its work.`,
     ...whiteboard,
     ...ending
   ].join('\n')
@@ -80,60 +75,43 @@ export function recipientsLine(agent: string, to: string[], everyAgent: boolean)
     : `[From the user, to you and ${others.join(', ')}]`
 }
 
-/** What an agent is told when the user passed a help request on to it. */
-export function helpBrief(from: string, request: string): string {
+/** What an agent is told when another agent asks it a question with the tool. */
+export function questionBrief(from: string, question: string): string {
   return [
-    `[Help request of ${from}, passed on by the user]`,
+    `[Question of ${from}, an agent of the session]`,
     '',
-    `${from} asks for your help:`,
+    `${from} asks you while it works:`,
     '',
-    request,
+    question,
     '',
-    `Do what it asks if you can, within what the user asked of the room. Your whole reply goes back to ${from}: put there what it needs. If you cannot do it, say why.`
+    `Answer from what you know and did. Read files if you need to, but change none and start no other work because of this message. Your whole reply goes back to ${from}: put there what it needs. If you do not know, say so.`
   ].join('\n')
 }
 
-/** What the agent that asked is told when the other agent ended its turn on the request. */
-export function helpAnswer(to: string, request: string, answer: string): string {
-  return [
-    `[Answer to your help request to ${to}]`,
-    '',
-    'You asked:',
-    request,
-    '',
-    `${to} answered:`,
-    answer.trim() === '' ? '(it wrote nothing)' : answer
-  ].join('\n')
-}
+/** How a message about the whiteboard ends: it tells, and asks for no work. */
+const NOTE_ENDING =
+  'Keep it in mind in what you do next. This message asks for nothing else: start no work and write no note because of it alone. Reply with one short line saying that you read it.'
 
-/** What the agent that asked is told when its request got no answer; `why` ends the sentence. */
-export function helpProblem(to: string, request: string, why: string): string {
+/**
+ * What the other agents are told when an agent wrote a note on the whiteboard:
+ * the note itself, so that none has to read the whiteboard for it.
+ */
+export function noteAddedBrief(by: string, note: string): string {
   return [
-    `[No answer to your help request to ${to}]`,
+    `[Note added to the whiteboard by ${by}]`,
     '',
-    'You asked:',
-    request,
+    `${by} just wrote this note on the whiteboard:`,
+    note,
     '',
-    `${why} Go on without it, or tell the user what you need.`
+    NOTE_ENDING
   ].join('\n')
 }
 
 /**
  * What every agent is told when the user changed the whiteboard: `what` says
- * the change in a sentence, and `note` is the note it is about.
+ * the change in a sentence, and `note` is the note it is about. As with the
+ * note of an agent, the note itself is sent: none has to read the whiteboard.
  */
-export function noteChangeBrief(what: string, note: string, tools: RoomToolNames): string {
-  return [
-    '[Whiteboard changed by the user]',
-    '',
-    what,
-    note,
-    '',
-    `Call \`${tools.read}\` on the \`${tools.server}\` server and read the whole whiteboard, then reply with one short line saying that you read it. This message asks for nothing else: start no work because of it alone.`
-  ].join('\n')
-}
-
-/** For an agent that ended its turn without reading the whiteboard the user changed. */
-export function noteChangeReminder(tools: RoomToolNames): string {
-  return `You ended your turn without reading the whiteboard again. The user changed what is on it. Call \`${tools.read}\` on the \`${tools.server}\` server now, then reply with one short line.`
+export function noteChangeBrief(what: string, note: string): string {
+  return ['[Whiteboard changed by the user]', '', what, note, '', NOTE_ENDING].join('\n')
 }

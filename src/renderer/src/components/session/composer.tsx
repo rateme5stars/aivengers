@@ -29,9 +29,10 @@ export function Composer({
   /**
    * The agents a message can name with "@": while the user writes a name,
    * those that fit are offered, to be chosen with a key or a click, and
-   * Backspace after a name removes it whole.
+   * Backspace after a name removes it whole. One without a brand is no
+   * agent, such as the name for every agent.
    */
-  mentions?: { name: string; brand: string }[]
+  mentions?: { name: string; brand?: string }[]
 }): React.JSX.Element {
   const [text, setText] = useState('')
   const id = useId()
@@ -61,7 +62,7 @@ export function Composer({
         <span
           key={mention.at}
           data-mention={mention.name}
-          style={brand === undefined ? undefined : { color: agentColor(brand) }}
+          style={{ color: brand === undefined ? 'var(--primary)' : agentColor(brand) }}
         >
           {text.slice(mention.at, mention.end)}
         </span>

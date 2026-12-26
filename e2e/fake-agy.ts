@@ -15,12 +15,11 @@ import { basename, dirname, join } from 'node:path'
 // - the first after the conversation is resumed gets "I go on with our conversation.";
 // - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed;
 // - one that says "slow" gets no answer until the turn is stopped;
-// - one that starts "[Help request of" gets "It is fine."; the answer to its own request
-//   gets "Thanks.", and a request that was not answered "I go on alone.";
-// - one that starts "[Whiteboard changed by the user]" reads the whiteboard with the app's
-//   tool, and notes how many notes it holds;
-// - "ask for help" asks Antigravity 2 with the app's tool; "what do the others do" looks at
-//   the other agents with it; "leave a note" writes one; each notes what the tool answered;
+// - a line "look at the whiteboard" reads the whiteboard with the app's tool, and notes how many
+//   notes it holds;
+// - "what do the others do" asks Antigravity 1 with the app's tool, and one that starts
+//   "[Question of" gets "Only a.txt."; "leave a note" writes a note; each notes what the
+//   tool answered;
 // - "make a file" writes made.txt in the project, and says whether it could;
 // - any other gets "I read your message.".
 
@@ -212,12 +211,10 @@ function acp(): void {
       } else {
         say('Refused: ', 'I made nothing.')
       }
-    } else if (/^\[Help request of /.test(message)) {
-      // Another agent asked for help, and the user passed it on.
-      say('It is ', 'fine.')
-    } else if (/^\[(Answer|No answer) to your help request/.test(message)) {
-      say(/^\[Answer/.test(message) ? 'Thanks.' : 'I go on alone.')
-    } else if (/^\[Whiteboard changed by the user\]/.test(message)) {
+    } else if (/^\[Question of /.test(message)) {
+      // Another agent asks while it works: the whole reply goes back to it.
+      say('Only ', 'a.txt.')
+    } else if (/^look at the whiteboard$/im.test(message)) {
       if (appTools === undefined) {
         note('board no tools')
       } else {
@@ -225,27 +222,17 @@ function acp(): void {
         note(`board ${board.text.split('\n').filter((line) => /^N\d+\. /.test(line)).length} notes`)
       }
       say('I read ', 'the whiteboard.')
-    } else if (/ask for help/i.test(message)) {
-      if (appTools === undefined) {
-        note('help no tools')
-      } else {
-        const answer = await callAppTool(appTools, 'ask_for_help', {
-          agent: 'Antigravity 2',
-          request: 'Review a.txt'
-        })
-        note(`help ${answer.failed ? 'refused' : 'taken'}`)
-      }
-      say('I asked ', 'for help.')
     } else if (/what do the others do/i.test(message)) {
       if (appTools === undefined) {
-        note('look no tools')
+        note('asked no tools')
       } else {
-        const answer = await callAppTool(appTools, 'what_you_doing', {})
-        for (const line of answer.text.split('\n')) {
-          if (/ is in (a|no) turn now/.test(line)) note(`look ${line}`)
-        }
+        const answer = await callAppTool(appTools, 'what_you_doing', {
+          agent: 'Antigravity 1',
+          question: 'Which file do you change?'
+        })
+        note(`asked ${answer.text.split('\n').join(' | ')}`)
       }
-      say('I looked.')
+      say('I asked.')
     } else if (/leave a note/i.test(message)) {
       if (appTools === undefined) {
         note('note no tools')

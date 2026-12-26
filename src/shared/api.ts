@@ -29,8 +29,6 @@ export interface FolderEntry {
   /** From the project folder, with "/" between the names. */
   path: string
   dir: boolean
-  /** Set for a file whose name says it holds a secret, such as ".env": the fence closes it to the agents. */
-  secret?: true
 }
 
 /** An agent the app can drive, through its CLI. */
@@ -242,24 +240,12 @@ export type RoomEntry =
   | { kind: 'user'; to: string[]; text: string; time: string }
   /** All an agent wrote in a turn that ended. */
   | { kind: 'agent'; by: string; text: string; time: string }
-
-/** What one agent asks another to do, in a session: it goes on only when the user passes it on. */
-export interface HelpRequest {
-  id: string
-  /** The agent that asks. */
-  from: string
-  /** The agent that is asked. */
-  to: string
-  text: string
-  /** Set once the user passed it on, while the agent that is asked works on it. */
-  passedOn?: true
-}
+  /** What one agent asked another while it worked; the answer is what the other wrote next. */
+  | { kind: 'question'; by: string; to: string; text: string; time: string }
 
 /** The room of a session: what was said in it, and what waits for the user. */
 export interface RoomState {
   entries: RoomEntry[]
-  /** The help requests that wait for the user, or for the agent they went to, the oldest first. */
-  helpRequests: HelpRequest[]
   /** The notes on the whiteboard, the oldest first. */
   notes: Note[]
 }
@@ -338,12 +324,6 @@ export interface Api {
    */
   sendRoomMessage(session: string, agents: string[], text: string): Promise<void>
   /**
-   * Passes a help request on to the agent it is for, or declines it: the
-   * agent that asked is told either way. Passing on is refused while the
-   * agent that is asked is in a turn.
-   */
-  answerHelpRequest(session: string, id: string, passOn: boolean): Promise<void>
-  /**
    * Writes a note of the user on the whiteboard of a session. Every
    * agent is told to read the whiteboard again: at once, or when its turn is over.
    */
@@ -390,7 +370,6 @@ const METHODS: Record<keyof Api, true> = {
   sessionSnapshot: true,
   sessionRoom: true,
   sendRoomMessage: true,
-  answerHelpRequest: true,
   writeNote: true,
   removeNote: true,
   closeSession: true,

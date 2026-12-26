@@ -101,7 +101,8 @@ export function SessionSidebar({
           </nav>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="border-t">
+      {/* As tall as the message field beside it, so that the two lines above them meet. */}
+      <SidebarFooter className="h-[65px] justify-center border-t">
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton tooltip="Close session" onClick={onClose}>
