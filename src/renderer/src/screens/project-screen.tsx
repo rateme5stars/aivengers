@@ -8,12 +8,15 @@ import {
   type SessionInfo
 } from '@shared/api'
 import { AgentCards } from '@/components/agent-cards'
+import { FileDrop } from '@/components/file-drop'
 import { ProjectFiles } from '@/components/project-files'
 import { SessionList } from '@/components/session-list'
 import { StartProblems } from '@/components/start-problems'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import { emptyFields, nameProblem, type FormAgent } from '@/lib/agent-choice'
 import { errorText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
@@ -102,6 +105,9 @@ export function ProjectScreen({
   const [setting, setSetting] = useState(false)
   /** The agents of the session to start: as many as the user adds, on any CLI. */
   const [agents, setAgents] = useState<FormAgent[]>([])
+  /** What every agent is told when the session starts, and the files every agent gets. */
+  const [shared, setShared] = useState('')
+  const [files, setFiles] = useState<string[]>([])
   /** While the main process checks a start. */
   const [busy, setBusy] = useState(false)
   /** Why the last start, opening or deletion failed, and which it was; null when none did. */
@@ -184,6 +190,9 @@ export function ProjectScreen({
     window.api
       .startSession({
         project,
+        // What every agent is told and given, when there is something.
+        ...(shared.trim() === '' ? {} : { context: shared }),
+        ...(files.length === 0 ? {} : { files }),
         agents: agents.map(({ brand, name, choice, context, files }) => ({
           brand,
           name,
@@ -209,6 +218,8 @@ export function ProjectScreen({
   function openSessionForm(): void {
     // The cards look for the CLIs again, and the user adds the agents anew.
     setAgents([])
+    setShared('')
+    setFiles([])
     setSetting(true)
   }
 
@@ -270,6 +281,27 @@ export function ProjectScreen({
       {/* Mounted each time the form opens: the agents are looked for anew. */}
       {setting && (
         <form id={`${id}-form`} className="flex flex-col gap-6" onSubmit={startSession}>
+          <Card>
+            <CardHeader>
+              <CardTitle>Shared context</CardTitle>
+              <CardDescription>
+                Every agent is told this, and given these files, when the session starts. What only
+                one agent should know goes in its own box below. Both can stay empty.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2">
+              <Label htmlFor={`${id}-shared`}>For every agent</Label>
+              <FileDrop who="every agent" files={files} onChange={setFiles}>
+                <Textarea
+                  id={`${id}-shared`}
+                  className="max-h-80"
+                  value={shared}
+                  onChange={(event) => setShared(event.target.value)}
+                  placeholder="Every agent sees this."
+                />
+              </FileDrop>
+            </CardContent>
+          </Card>
           <AgentCards agents={agents} setAgents={setAgents} />
         </form>
       )}

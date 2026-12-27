@@ -17,6 +17,10 @@ export interface AgentBrief {
 export interface SessionBrief {
   /** What each agent alone is given. */
   agents: AgentBrief[]
+  /** What every agent is told; absent when the user wrote nothing for all. */
+  sharedContext?: string
+  /** The files every agent was given, each by its whole path. */
+  sharedFiles?: string[]
 }
 
 /**

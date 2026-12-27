@@ -81,6 +81,24 @@ describe('Free: the first message', () => {
     expect(first.text).not.toContain('You check.')
   })
 
+  it('gives every agent what the user wrote and gave for all', () => {
+    const { room } = open()
+
+    const messages = room.messagesAtStart({
+      ...BRIEF,
+      sharedContext: 'We sell tea.',
+      sharedFiles: ['/d/s/uploads/shared/mockup.png']
+    })
+
+    for (const message of messages) {
+      expect(message.text).toContain('From the user, for every agent of the session:\nWe sell tea.')
+      expect(message.text).toContain('- /d/s/uploads/shared/mockup.png')
+    }
+    // What is for all comes before what is for one alone.
+    const second = messages[1].text
+    expect(second.indexOf('We sell tea.')).toBeLessThan(second.indexOf('You check.'))
+  })
+
   it('tells an agent that is alone that it is, and gives it the whiteboard only', () => {
     const { room } = open(['Builder'])
 

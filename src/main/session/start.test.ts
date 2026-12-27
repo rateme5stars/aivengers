@@ -49,6 +49,28 @@ describe('startSession', () => {
     })
   })
 
+  it('keeps what every agent is told and given, and says which of these files is gone', async () => {
+    const ok = await startSession(
+      { ...REQUEST, context: '  We sell tea.  ', files: [] },
+      place(['claude', 'agy'])
+    )
+    if (!('session' in ok)) throw new Error('It should start.')
+    expect(ok.session.context).toBe('We sell tea.')
+    expect(ok.session).not.toHaveProperty('files')
+
+    const bare = await startSession({ ...REQUEST, context: '  ' }, place(['claude', 'agy']))
+    if (!('session' in bare)) throw new Error('It should start.')
+    expect(bare.session).not.toHaveProperty('context')
+
+    const gone = await startSession(
+      { ...REQUEST, files: ['/nowhere/aivengers-test/mockup.png'] },
+      place(['claude', 'agy'])
+    )
+    expect(gone).toEqual({
+      problems: ['“mockup.png” is not there any more: /nowhere/aivengers-test/mockup.png']
+    })
+  })
+
   it('keeps what only an agent is told and given, and names the agent whose file is gone', async () => {
     const [planner, critic, third] = REQUEST.agents
     const ok = await startSession(

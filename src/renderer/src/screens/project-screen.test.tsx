@@ -299,6 +299,22 @@ describe('ProjectScreen', () => {
       )
     })
 
+    it('sends what every agent is told and given, and nothing of it when both are empty', async () => {
+      const { user } = await openForm(async () => ({ session: SESSION }))
+      window.api.pickFiles = vi.fn().mockResolvedValue(['/Users/ann/mockup.png'])
+      await user.type(screen.getByRole('textbox', { name: 'For every agent' }), 'We sell tea.')
+      await user.click(screen.getByRole('button', { name: 'Attach files for every agent…' }))
+      expect(
+        await screen.findByRole('list', { name: 'Files attached for every agent' })
+      ).toHaveTextContent('mockup.png')
+
+      await user.click(screen.getByRole('button', { name: 'Start session' }))
+
+      expect(window.api.startSession).toHaveBeenCalledWith(
+        expect.objectContaining({ context: 'We sell tea.', files: ['/Users/ann/mockup.png'] })
+      )
+    })
+
     it('needs an agent or more, each with every field chosen and a name of its own', async () => {
       const { user } = await openForm(async () => ({ session: SESSION }), false)
       const start = screen.getByRole('button', { name: 'Start session' })

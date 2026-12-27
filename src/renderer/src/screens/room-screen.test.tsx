@@ -1,10 +1,23 @@
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentCatalog, RoomState, Session, SessionSnapshot } from '@shared/api'
+import type {
+  AgentCatalog,
+  RoomState,
+  Session,
+  SessionSnapshot,
+  TerminalEvent,
+  TerminalInfo
+} from '@shared/api'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { RoomScreen } from './room-screen'
+
+// The screen of a terminal draws on a canvas, which the test page has none of:
+// here it only says which terminal it shows.
+vi.mock('@/components/session/terminal-view', () => ({
+  TerminalView: ({ terminal }: { terminal: string }) => <div>screen of {terminal}</div>
+}))
 
 const agent = (brand: string, name: string, title: string): Session['agents'][number] => ({
   brand,
@@ -33,6 +46,8 @@ const CATALOG: AgentCatalog = {
 
 let push: (snapshot: SessionSnapshot) => void
 let pushRoom: (session: string, state: RoomState) => void
+let pushTerminal: (session: string, terminal: string, event: TerminalEvent) => void
+let opened = 0
 let version = 1
 const api = {
   onSnapshot: vi.fn((listener: (snapshot: SessionSnapshot) => void) => {
@@ -46,6 +61,18 @@ const api = {
   }),
   sessionRoom: vi.fn(async (): Promise<RoomState | null> => null),
   sendRoomMessage: vi.fn(async () => {}),
+  onTerminal: vi.fn(
+    (listener: (session: string, terminal: string, event: TerminalEvent) => void) => {
+      pushTerminal = listener
+      return () => {}
+    }
+  ),
+  listTerminals: vi.fn(async (): Promise<TerminalInfo[]> => []),
+  openTerminal: vi.fn(async (): Promise<TerminalInfo> => {
+    opened++
+    return { id: `t${opened}`, title: `Terminal ${opened}` }
+  }),
+  closeTerminal: vi.fn(async () => {}),
   writeNote: vi.fn(async () => {}),
   removeNote: vi.fn(async () => {}),
   stopAgent: vi.fn(async () => {}),
@@ -57,6 +84,7 @@ const api = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  opened = 0
   window.api = api as unknown as Window['api']
 })
 
@@ -400,5 +428,92 @@ describe('RoomScreen', () => {
 
     expect(api.closeSession).toHaveBeenCalledWith('free-1')
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('opens a first terminal with the Terminal view, and as many more as asked', async () => {
+    const user = userEvent.setup()
+    show()
+
+    await user.click(screen.getByRole('button', { name: 'Terminal' }))
+
+    expect(api.openTerminal).toHaveBeenCalledWith('free-1', 80, 24)
+    expect(await screen.findByRole('tab', { name: 'Terminal 1' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(screen.getByText('screen of t1')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'New terminal' }))
+
+    // The new one is on screen; the first is a click away.
+    expect(await screen.findByText('screen of t2')).toBeInTheDocument()
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+    await user.click(screen.getByRole('tab', { name: 'Terminal 1' }))
+    expect(screen.getByText('screen of t1')).toBeInTheDocument()
+
+    // Coming back to the view opens no terminal more.
+    await user.click(screen.getByRole('button', { name: 'Room' }))
+    await user.click(screen.getByRole('button', { name: /^Terminal/ }))
+    expect(api.openTerminal).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('screen of t1')).toBeInTheDocument()
+  })
+
+  it('closes a terminal with its tab, and shows the one beside it', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Terminal' }))
+    await screen.findByText('screen of t1')
+    await user.click(screen.getByRole('button', { name: 'New terminal' }))
+    await screen.findByText('screen of t2')
+
+    await user.click(screen.getByRole('button', { name: 'Close Terminal 2' }))
+
+    expect(api.closeTerminal).toHaveBeenCalledWith('free-1', 't2')
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    expect(screen.getByText('screen of t1')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
+
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+    expect(screen.getByText('No terminal is open.')).toBeInTheDocument()
+  })
+
+  it('takes the tab of a terminal whose shell ended, and of this session only', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: 'Terminal' }))
+    await screen.findByText('screen of t1')
+
+    act(() => pushTerminal('another', 't1', { kind: 'exit' }))
+    expect(screen.getByRole('tab', { name: 'Terminal 1' })).toBeInTheDocument()
+
+    act(() => pushTerminal('free-1', 't1', { kind: 'exit' }))
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+    expect(api.closeTerminal).not.toHaveBeenCalled()
+  })
+
+  it('shows the terminals that were open before the screen', async () => {
+    api.listTerminals.mockResolvedValueOnce([
+      { id: 't1', title: 'Terminal 1' },
+      { id: 't2', title: 'Terminal 2' }
+    ])
+    const user = userEvent.setup()
+    show()
+
+    await user.click(await screen.findByRole('button', { name: /^Terminal/ }))
+
+    expect(api.openTerminal).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+    expect(screen.getByText('screen of t2')).toBeInTheDocument()
+  })
+
+  it('says why a terminal could not be opened', async () => {
+    api.openTerminal.mockRejectedValueOnce(new Error('No shell could be started.'))
+    show()
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Terminal' }))
+
+    expect(await screen.findByText('No shell could be started.')).toBeInTheDocument()
+    expect(screen.getByText('No terminal is open.')).toBeInTheDocument()
   })
 })

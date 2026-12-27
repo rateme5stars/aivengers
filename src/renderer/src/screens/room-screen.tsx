@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
-import { ClipboardList, MessagesSquare } from 'lucide-react'
+import { ClipboardList, MessagesSquare, SquareTerminal } from 'lucide-react'
 import { toast } from 'sonner'
-import type { AgentCatalog, RoomState, Session } from '@shared/api'
+import type { AgentCatalog, RoomState, Session, TerminalInfo } from '@shared/api'
 import { AgentChat } from '@/components/session/agent-chat'
 import { NotesPanel } from '@/components/session/notes-panel'
 import { PermissionDialog } from '@/components/session/permission-dialog'
 import { Room } from '@/components/session/room'
 import { SessionSidebar } from '@/components/session/session-sidebar'
+import { TerminalPanel } from '@/components/session/terminal-panel'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { useCatalogs } from '@/hooks/use-catalogs'
 import { errorText } from '@/lib/errors'
@@ -17,12 +18,14 @@ const PANEL = 'mt-0 flex min-h-0 min-w-0 flex-1 flex-col'
 /** The views that are no agent's own side. No agent has these names: a name starts with no space. */
 const ROOM_TAB = ' room'
 const WHITEBOARD_TAB = ' whiteboard'
+const TERMINAL_TAB = ' terminal'
 
 const EMPTY_ROOM: RoomState = { entries: [], notes: [] }
 
 /**
  * A session: the room, where the user tells the agents what to do and
- * reads what each wrote; the whiteboard of notes; and the side of each agent.
+ * reads what each wrote; the whiteboard of notes; the terminals of the user
+ * in the project folder; and the side of each agent.
  */
 export function RoomScreen({
   session,
@@ -41,6 +44,9 @@ export function RoomScreen({
   const catalogs = useCatalogs(first, session, snapshot)
   const [tab, setTab] = useState(ROOM_TAB)
   const [room, setRoom] = useState<RoomState>(EMPTY_ROOM)
+  /** The terminals the user opened in the session, and the one on screen. */
+  const [terminals, setTerminals] = useState<TerminalInfo[]>([])
+  const [terminal, setTerminal] = useState<string>()
 
   useEffect(() => {
     const stop = window.api.onRoom((id, next) => {
@@ -61,6 +67,50 @@ export function RoomScreen({
       .then((next) => setSnapshot((now) => newerSnapshot(now, next)))
     return stop
   }, [session.id])
+
+  useEffect(() => {
+    // A terminal whose shell ended by itself, as after "exit", closes its tab.
+    const stop = window.api.onTerminal((id, ended, event) => {
+      if (id === session.id && event.kind === 'exit') forgetTerminal(ended)
+    })
+    // The terminals opened before the screen listened, as after the window is loaded again.
+    void window.api.listTerminals(session.id).then((open) => {
+      setTerminals(open)
+      setTerminal((now) => now ?? open.at(-1)?.id)
+    })
+    return stop
+  }, [session.id])
+
+  /** Takes a terminal off the tabs; the one beside it shows when it was on screen. */
+  function forgetTerminal(id: string): void {
+    setTerminals((open) => {
+      const left = open.filter((one) => one.id !== id)
+      setTerminal((now) => (now === id ? left.at(-1)?.id : now))
+      return left
+    })
+  }
+
+  function openTerminal(): void {
+    // The view tells the shell its real size as soon as it is on screen.
+    window.api
+      .openTerminal(session.id, 80, 24)
+      .then((opened) => {
+        setTerminals((open) => [...open, opened])
+        setTerminal(opened.id)
+      })
+      .catch((error) => toast.error(errorText(error)))
+  }
+
+  function closeTerminal(id: string): void {
+    forgetTerminal(id)
+    runRequest(window.api.closeTerminal(session.id, id))
+  }
+
+  /** Shows a view of the session; the terminals open their first shell when they are empty. */
+  function showTab(next: string): void {
+    setTab(next)
+    if (next === TERMINAL_TAB && terminals.length === 0) openTerminal()
+  }
 
   /** Runs a request; what goes wrong shows in a notice, for a moment. */
   function runRequest(request: Promise<unknown>): void {
@@ -93,12 +143,19 @@ export function RoomScreen({
               tooltip: 'Whiteboard',
               icon: ClipboardList,
               ...(room.notes.length === 0 ? {} : { badge: room.notes.length })
+            },
+            {
+              key: TERMINAL_TAB,
+              label: 'Terminal',
+              tooltip: 'Terminal',
+              icon: SquareTerminal,
+              ...(terminals.length < 2 ? {} : { badge: terminals.length })
             }
           ]}
           agents={session.agents}
           snapshot={snapshot}
           tab={tab}
-          onTab={setTab}
+          onTab={showTab}
           onClose={closeSession}
         />
 
@@ -114,6 +171,15 @@ export function RoomScreen({
                 })
               }
               onRemove={(note) => runRequest(window.api.removeNote(session.id, note))}
+            />
+          ) : tab === TERMINAL_TAB ? (
+            <TerminalPanel
+              session={session.id}
+              terminals={terminals}
+              active={terminal}
+              onChoose={setTerminal}
+              onOpen={openTerminal}
+              onClose={closeTerminal}
             />
           ) : side === undefined ? (
             <Room

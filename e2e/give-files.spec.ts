@@ -4,16 +4,19 @@ import { expect, test } from '@playwright/test'
 import { projectFolder } from '../src/main/session/store'
 import { addFakeAgents, installFakeAgy, launch, makeHome } from './app'
 
-// What the user gives one agent alone when the session starts: the session
-// keeps its own copy of the files, the agent reads them from inside its
-// fence, no other agent can, and the copy goes with the session.
+// What the user gives when the session starts, to every agent and to one
+// alone: the session keeps its own copy of the files, the agents read them
+// from inside their fence, a file of one agent stays closed to the others,
+// and the copies go with the session.
 
-test('what one agent alone is told and given reaches it, and goes with the session', async () => {
+test('what every agent and one agent alone are told and given reaches them, and goes with the session', async () => {
   test.setTimeout(120_000)
   const home = await makeHome()
   const project = await home.folder('tea-shop')
   const costs = join(await home.folder('downloads'), 'costs.xlsx')
   await writeFile(costs, 'numbers')
+  const mockup = join(await home.folder('pictures'), 'mockup.png')
+  await writeFile(mockup, 'picture')
   const agy = await installFakeAgy(home)
   // Away from the user's own CLIs and accounts.
   const env = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: home.root, SHELL: '/bin/sh' }
@@ -33,6 +36,13 @@ test('what one agent alone is told and given reaches it, and goes with the sessi
     }, costs)
     await first.getByRole('button', { name: 'Attach files for Antigravity 1…' }).click()
     await expect(first.getByText('costs.xlsx')).toBeVisible()
+    // Every agent is told and given something too.
+    await page.getByRole('textbox', { name: 'For every agent' }).fill('We sell tea.')
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    }, mockup)
+    await page.getByRole('button', { name: 'Attach files for every agent…' }).click()
+    await expect(page.getByText('mockup.png')).toBeVisible()
     await page.getByRole('button', { name: 'Start session' }).click()
     const room = page.getByRole('log', { name: 'Room' })
     await expect(room.getByText('Hello, I read your brief.')).toHaveCount(2)
@@ -45,6 +55,12 @@ test('what one agent alone is told and given reaches it, and goes with the sessi
     expect(await agy.asked()).toContain(`- ${own}`)
     expect((await agy.asked()).filter((line) => line === 'read costs.xlsx yes')).toHaveLength(1)
     expect((await agy.asked()).filter((line) => line === 'Look at the prices.')).toHaveLength(1)
+    // What is for every agent: one copy, which each agent is told of and reads.
+    const shared = join(kept, id, 'uploads', 'shared', 'mockup.png')
+    expect(await readFile(shared, 'utf8')).toBe('picture')
+    expect((await agy.asked()).filter((line) => line === `- ${shared}`)).toHaveLength(2)
+    expect((await agy.asked()).filter((line) => line === 'read mockup.png yes')).toHaveLength(2)
+    expect((await agy.asked()).filter((line) => line === 'We sell tea.')).toHaveLength(2)
 
     if (process.platform === 'darwin') {
       // 3. The other agent cannot read it, even knowing where it is.

@@ -4,11 +4,13 @@ import {
   channelOf,
   ROOM_CHANNEL,
   SNAPSHOT_CHANNEL,
+  TERMINAL_CHANNEL,
   type Api,
   type ApiEvents,
   type ApiLocal,
   type RoomState,
-  type SessionSnapshot
+  type SessionSnapshot,
+  type TerminalEvent
 } from '../shared/api'
 
 // The bridge: each method of the API becomes a request to the main process,
@@ -33,6 +35,16 @@ const events: ApiEvents = {
       listener(session, state)
     ipcRenderer.on(ROOM_CHANNEL, handler)
     return () => ipcRenderer.removeListener(ROOM_CHANNEL, handler)
+  },
+  onTerminal(listener) {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      session: string,
+      terminal: string,
+      event: TerminalEvent
+    ): void => listener(session, terminal, event)
+    ipcRenderer.on(TERMINAL_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(TERMINAL_CHANNEL, handler)
   }
 }
 

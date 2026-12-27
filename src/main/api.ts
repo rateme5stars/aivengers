@@ -6,12 +6,14 @@ import {
   channelOf,
   ROOM_CHANNEL,
   SNAPSHOT_CHANNEL,
+  TERMINAL_CHANNEL,
   type AgentView,
   type Api,
   type Note,
   type RoomState,
   type Session,
-  type SessionSnapshot
+  type SessionSnapshot,
+  type TerminalEvent
 } from '../shared/api'
 import { listAgents } from './agents/agents'
 import { readCatalog } from './agents/catalog/catalog'
@@ -24,8 +26,10 @@ import { forgetConversation } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
 import { startSession } from './session/start'
 import type { SessionStore } from './session/store'
-import { agentFolders, copyUploads } from './session/uploads'
+import { agentFolders, copyUploads, SHARED } from './session/uploads'
 import type { RecentProjects } from './projects'
+import { openUserShell } from './terminal/pty'
+import { Terminals } from './terminal/terminals'
 import { Whiteboard } from './whiteboard/whiteboard'
 
 /** Sends a new snapshot of the session to the window. */
@@ -42,6 +46,13 @@ function publishRoom(session: string, state: RoomState): void {
   }
 }
 
+/** Tells the window what a terminal of a session wrote, or that it ended. */
+function publishTerminal(session: string, terminal: string, event: TerminalEvent): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send(TERMINAL_CHANNEL, session, terminal, event)
+  }
+}
+
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
@@ -49,13 +60,15 @@ const errorMessage = (error: unknown): string =>
  * A session that runs. `run` is the side of the CLIs: what a CLI asks the
  * user, and the user's answer, go straight to it. `lead` is given `run`, and
  * all that is said to an agent goes through it. `room` is the mode: it says
- * what is said, and holds what the window shows of it.
+ * what is said, and holds what the window shows of it. `terminals` are the
+ * shells the user opened in the project folder: the user's own, not the agents'.
  */
 interface Running {
   session: Session
   room: Free
   run: LiveSession
   lead: Orchestrator
+  terminals: Terminals
 }
 
 /** The answers of the main process to the requests of the interface. */
@@ -79,16 +92,25 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     )
   }
 
-  /** The folder of the files an agent of a session was given, which it reads; none when it was given none. */
+  /**
+   * The folders of the files an agent of a session was given, which it reads:
+   * the one of every agent, and its own. None when it was given no file.
+   */
   function givenTo(session: Session, name: string): string[] {
     const agent = session.agents.find((one) => one.name === name)
-    return agent?.files?.length ? [ownFolders(session).get(name)!] : []
+    return [
+      ...(session.files?.length ? [store.uploadsFolderOf(session, SHARED)] : []),
+      ...(agent?.files?.length ? [ownFolders(session).get(name)!] : [])
+    ]
   }
 
   /** What the user gave for a session, for the one that leads it: each file by its whole path. */
   function briefOf(session: Session): SessionBrief {
     const own = ownFolders(session)
+    const shared = store.uploadsFolderOf(session, SHARED)
     return {
+      ...(session.context === undefined ? {} : { sharedContext: session.context }),
+      sharedFiles: (session.files ?? []).map((name) => join(shared, name)),
       agents: session.agents.map((agent) => ({
         name: agent.name,
         cli: agent.title,
@@ -98,7 +120,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     }
   }
 
-  /** Copies the files the user gave each agent into the session. */
+  /** Copies the files the user gave, to every agent and to each one alone, into the session. */
   async function copyGiven(session: Session): Promise<Session> {
     const folders = ownFolders(session)
     const agents: Session['agents'] = []
@@ -110,7 +132,10 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
           : agent
       )
     }
-    return { ...session, agents }
+    const shared = session.files ?? []
+    if (shared.length === 0) return { ...session, agents }
+    const files = await copyUploads(shared, store.uploadsFolderOf(session, SHARED))
+    return { ...session, agents, files }
   }
 
   /**
@@ -168,7 +193,10 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         // What an agent handed in, what was said: shown and kept.
         publishRoom(session.id, room.roomState())
         keep(run.snapshot())
-      })
+      }),
+      terminals: new Terminals(session.project.path, openUserShell, (terminal, event) =>
+        publishTerminal(session.id, terminal, event)
+      )
     }
     lives.set(session.id, live)
     keep(run.snapshot())
@@ -181,6 +209,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     if (live === undefined) return
     lives.delete(id)
     live.lead.closeSession()
+    live.terminals.closeAllTerminals()
     store.writePending(id)
   }
   /**
@@ -304,6 +333,20 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         )
       }
       live.lead.sendModeMessages(live.room.messagesAfterRoomMessage(agents, text))
+    },
+    openTerminal: async (session, cols, rows) =>
+      running(session).terminals.openTerminal(cols, rows),
+    listTerminals: async (session) => lives.get(session)?.terminals.listTerminals() ?? [],
+    readTerminalOutput: async (session, terminal) =>
+      running(session).terminals.findTerminal(terminal).readOutput(),
+    async writeToTerminal(session, terminal, text) {
+      running(session).terminals.findTerminal(terminal).writeInput(text)
+    },
+    async resizeTerminal(session, terminal, cols, rows) {
+      running(session).terminals.findTerminal(terminal).resizeTerminal(cols, rows)
+    },
+    async closeTerminal(session, terminal) {
+      lives.get(session)?.terminals.closeTerminal(terminal)
     },
     async writeNote(session, text) {
       const live = running(session)

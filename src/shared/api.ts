@@ -128,6 +128,10 @@ export interface StartRequest {
   project: Project
   /** The agents, with what the user chose for each. */
   agents: AgentSetting[]
+  /** What every agent is told when the session starts. */
+  context?: string
+  /** The files every agent gets when the session starts, where they are on this computer. */
+  files?: string[]
 }
 
 /**
@@ -143,6 +147,10 @@ export interface Session {
   title?: string
   /** Each with the product name of its CLI. */
   agents: (AgentSetting & { title: string })[]
+  /** What every agent was told when it started. */
+  context?: string
+  /** The files every agent got when it started: their names in the session's own copy. */
+  files?: string[]
   /** When it started, as an ISO time. */
   startedAt: string
 }
@@ -250,6 +258,19 @@ export interface RoomState {
   notes: Note[]
 }
 
+/** A terminal of a session: a shell of the user in the project folder. */
+export interface TerminalInfo {
+  id: string
+  /** What the window calls it: "Terminal 1". */
+  title: string
+}
+
+/** What a terminal tells the window: what its shell wrote, or that the shell ended by itself. */
+export type TerminalEvent = { kind: 'data'; text: string } | { kind: 'exit' }
+
+/** The channel on which the main process says what a terminal of a session wrote. */
+export const TERMINAL_CHANNEL = 'session:terminal'
+
 /** The channel on which the main process says what changed in the room of a session. */
 export const ROOM_CHANNEL = 'session:room'
 
@@ -262,6 +283,10 @@ export interface ApiEvents {
   onSnapshot(listener: (snapshot: SessionSnapshot) => void): () => void
   /** Calls `listener` when the room of a session changes. Returns how to stop. */
   onRoom(listener: (session: string, state: RoomState) => void): () => void
+  /** Calls `listener` with what a terminal of a session wrote, or that it ended. Returns how to stop. */
+  onTerminal(
+    listener: (session: string, terminal: string, event: TerminalEvent) => void
+  ): () => void
 }
 
 /** What the bridge answers itself, without asking the main process. */
@@ -324,8 +349,23 @@ export interface Api {
    */
   sendRoomMessage(session: string, agents: string[], text: string): Promise<void>
   /**
+   * Opens one more terminal of a running session: a shell of the user in the
+   * project folder, of the size the window shows. No fence holds it.
+   */
+  openTerminal(session: string, cols: number, rows: number): Promise<TerminalInfo>
+  /** The terminals of a running session that are open, the oldest first. */
+  listTerminals(session: string): Promise<TerminalInfo[]>
+  /** The end of what a terminal wrote so far, for a window that shows it later. */
+  readTerminalOutput(session: string, terminal: string): Promise<string>
+  /** Sends what the user typed to a terminal. */
+  writeToTerminal(session: string, terminal: string, text: string): Promise<void>
+  /** Tells a terminal how many columns and rows the window shows. */
+  resizeTerminal(session: string, terminal: string, cols: number, rows: number): Promise<void>
+  /** Closes a terminal: its shell ends. */
+  closeTerminal(session: string, terminal: string): Promise<void>
+  /**
    * Writes a note of the user on the whiteboard of a session. Every
-   * agent is told to read the whiteboard again: at once, or when its turn is over.
+   * agent is sent the note: at once, or when its turn is over.
    */
   writeNote(session: string, text: string): Promise<void>
   /** Removes a note from the whiteboard of a session, by its number; every agent is told as for a new note. */
@@ -370,6 +410,12 @@ const METHODS: Record<keyof Api, true> = {
   sessionSnapshot: true,
   sessionRoom: true,
   sendRoomMessage: true,
+  openTerminal: true,
+  listTerminals: true,
+  readTerminalOutput: true,
+  writeToTerminal: true,
+  resizeTerminal: true,
+  closeTerminal: true,
   writeNote: true,
   removeNote: true,
   closeSession: true,

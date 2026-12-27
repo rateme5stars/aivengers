@@ -65,6 +65,8 @@ export async function startSession(
     problems.push(...said.map((problem) => `${names[index] || 'An agent'}: ${problem}`))
   }
 
+  problems.push(...(await uploadProblems(request.files ?? [])))
+
   // Each CLI once, however many agents run on it.
   const located = await locate()
   const brands = [...new Set(request.agents.map((setting) => setting.brand))]
@@ -91,6 +93,9 @@ export async function startSession(
       project: request.project,
       mode: 'free',
       agents,
+      // What every agent is told and given, when there is something.
+      ...(request.context?.trim() ? { context: request.context.trim() } : {}),
+      ...(request.files?.length ? { files: request.files } : {}),
       startedAt: now().toISOString()
     }
   }

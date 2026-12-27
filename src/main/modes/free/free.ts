@@ -257,6 +257,8 @@ export class Free implements Mode {
     return brief.agents.map((agent) => ({
       agent: agent.name,
       text: firstMessage(freeBrief(agent, brief, this.toolNames()), {
+        sharedContext: brief.sharedContext ?? '',
+        shared: brief.sharedFiles ?? [],
         context: agent.privateContext ?? '',
         own: agent.privateFiles ?? []
       })

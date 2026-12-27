@@ -48,6 +48,7 @@ function readGiven(message: string): void {
     (message.split(heading)[1]?.split('\n\n')[0]?.split('\n') ?? []).flatMap(
       (line) => /^- (\/.+)$/.exec(line)?.[1] ?? []
     )
+  for (const path of listed('Files the user gave every agent.')) tryRead(path)
   const paths = listed('Files only you were given:')
   if (paths.length === 0) return
   for (const path of paths) tryRead(path)
