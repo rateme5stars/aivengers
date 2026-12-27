@@ -1,3 +1,4 @@
+import { CircleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import type { RoomEntry, Session, SessionSnapshot } from '@shared/api'
 import { AgentLogo } from '@/components/agent-logo'
@@ -121,9 +122,15 @@ export function Room({
                   )}
                   {/* What an agent asked another while it worked; the answer is the next of the other. */}
                   {entry.kind === 'question' && <span>asks {entry.to}</span>}
+                  {entry.kind === 'failed' && <span>its turn failed</span>}
                   <time dateTime={entry.time}>{clockTime(entry.time)}</time>
                 </div>
-                {entry.kind !== 'agent' ? (
+                {entry.kind === 'failed' ? (
+                  <p className="flex items-start gap-2 text-destructive">
+                    <CircleAlert className="mt-0.5 size-4 shrink-0" />
+                    <span className="wrap-anywhere">{entry.text}</span>
+                  </p>
+                ) : entry.kind !== 'agent' ? (
                   <p className="break-words whitespace-pre-wrap">{entry.text}</p>
                 ) : (
                   <Markdown text={entry.text} />

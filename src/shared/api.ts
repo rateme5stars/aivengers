@@ -203,8 +203,11 @@ export interface PermissionRequest extends PermissionAsk {
   id: string
 }
 
-/** Whether an agent waits for a message or works on one. */
-export type AgentStatus = 'waiting' | 'working'
+/**
+ * Whether an agent waits for a message or works on one. `failed` is waiting
+ * too, after a turn that failed: the agent takes its next message as any other.
+ */
+export type AgentStatus = 'waiting' | 'working' | 'failed'
 
 /** One agent of the running session, as the window shows it. */
 export interface AgentView {
@@ -250,6 +253,8 @@ export type RoomEntry =
   | { kind: 'agent'; by: string; text: string; time: string }
   /** What one agent asked another while it worked; the answer is what the other wrote next. */
   | { kind: 'question'; by: string; to: string; text: string; time: string }
+  /** A turn of an agent that failed, with why. */
+  | { kind: 'failed'; by: string; text: string; time: string }
 
 /** The room of a session: what was said in it, and what waits for the user. */
 export interface RoomState {

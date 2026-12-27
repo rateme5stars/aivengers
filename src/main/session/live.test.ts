@@ -282,7 +282,7 @@ describe('LiveSession', () => {
     expect(() => session.agent('Critic').sendMessage('  ')).toThrow('The message is empty.')
   })
 
-  it('shows why a turn failed, and the agent waits again', async () => {
+  it('shows why a turn failed, and says the agent failed until its next turn', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
 
@@ -292,13 +292,144 @@ describe('LiveSession', () => {
     await settle()
 
     expect(last().agents.Planner).toMatchObject({
-      status: 'waiting',
+      status: 'failed',
       activity: [
         { kind: 'sent', text: 'Hello' },
         { kind: 'error', text: 'It broke.' },
         { kind: 'turn_end' }
       ]
     })
+    // It takes its next message as any agent that waits.
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(last().agents.Planner.status).toBe('working')
+    turns[1].answer('Done.')
+    expect(await next).toEqual({ outcome: 'done' })
+    expect(last().agents.Planner.status).toBe('waiting')
+  })
+
+  it('ends the CLI of a turn that failed, whatever failed: the next message starts a new one, in the same conversation', async () => {
+    const { open, turns, road } = roads()
+    const { session } = live(open)
+
+    const failed = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.session('abc-123')
+    turns[0].fail(new Error('Usage limit reached.'))
+    await failed
+    await settle()
+
+    expect(road.closeCli).toHaveBeenCalledTimes(1)
+    // No CLI starts before a message comes.
+    expect(open).toHaveBeenCalledTimes(1)
+
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'Planner' }),
+      '/work/my-site',
+      expect.anything(),
+      'abc-123'
+    )
+    expect(turns[1].text).toBe('Again')
+    turns[1].answer('Done.')
+    expect(await next).toEqual({ outcome: 'done' })
+  })
+
+  it('keeps the CLI of a turn that is done or was stopped', async () => {
+    const { open, turns, road } = roads()
+    const { session } = live(open)
+
+    const done = session.agent('Planner').sendMessage('One')
+    await settle()
+    turns[0].answer('Done.')
+    await done
+    const stopped = session.agent('Planner').sendMessage('Two')
+    await settle()
+    await session.agent('Planner').stopTurn()
+    turns[1].fail(new Error('error_during_execution'))
+    expect(await stopped).toEqual({ outcome: 'stopped' })
+    const again = session.agent('Planner').sendMessage('Three')
+    await settle()
+    turns[2].answer('Done.')
+    await again
+
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(road.closeCli).not.toHaveBeenCalled()
+  })
+
+  it('leaves the CLI of the other agents when the turn of one failed', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const planner = session.agent('Planner').sendMessage('One')
+    const critic = session.agent('Critic').sendMessage('Two')
+    await settle()
+
+    turns[0].fail(new Error('It broke.'))
+    await planner
+    await settle()
+
+    expect(road.closeCli).toHaveBeenCalledTimes(1)
+    expect(last().agents.Critic.status).toBe('working')
+    turns[1].answer('Done.')
+    expect(await critic).toEqual({ outcome: 'done' })
+    expect(last().agents).toMatchObject({
+      Planner: { status: 'failed' },
+      Critic: { status: 'waiting' }
+    })
+  })
+
+  it('takes a new setting after a turn that failed without telling the CLI that is gone, and starts the next with it', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const failed = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].fail(new Error('It broke.'))
+    await failed
+
+    const change = { model: 'haiku', effort: '', mode: 'plan' }
+    await session.configureAgent('Planner', change)
+
+    expect(road.changeSetting).not.toHaveBeenCalled()
+    expect(last().agents.Planner.setting).toEqual(change)
+    session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'Planner', ...change }),
+      '/work/my-site',
+      expect.anything(),
+      undefined
+    )
+  })
+
+  it('takes back what an agent asked permission for when its turn ends, however it ends', async () => {
+    const { open, turns } = roads()
+    const { session, last } = live(open)
+
+    // Failed: the CLI went while it asked.
+    const failed = session.agent('Planner').sendMessage('Run it.')
+    await settle()
+    const asked = turns[0].listen.ask({ tool: 'shell', detail: 'npm test' })
+    await settle()
+    const id = last().agents.Planner.permissions![0].id
+    turns[0].fail(new Error('The CLI stopped before it answered.'))
+    await failed
+    expect(await asked).toBeUndefined()
+    expect(last().agents.Planner.permissions).toBeUndefined()
+    expect(() => session.answerPermission('Planner', id, true)).toThrow(
+      'does not wait for this permission any more'
+    )
+
+    // Done: the CLI ended its turn and left a question behind.
+    const done = session.agent('Critic').sendMessage('Run it.')
+    await settle()
+    const left = turns[1].listen.ask({ tool: 'shell', detail: 'ls' })
+    await settle()
+    turns[1].answer('Done.')
+    await done
+    expect(await left).toBeUndefined()
+    expect(last().agents.Critic.permissions).toBeUndefined()
   })
 
   it('shows why the CLI could not open, and tries again with the next message', async () => {
@@ -412,6 +543,11 @@ describe('LiveSession', () => {
     const session = new LiveSession(SESSION, () => {}, open, kept)
 
     expect(session.snapshot().agents.Planner).toEqual({ ...kept.Planner, status: 'waiting' })
+    // A turn that failed is still the last of the agent when the session opens again.
+    const failed = new LiveSession(SESSION, () => {}, open, {
+      Planner: { ...kept.Planner, status: 'failed' }
+    })
+    expect(failed.snapshot().agents.Planner.status).toBe('failed')
     session.agent('Planner').sendMessage('Again')
     await settle()
     expect(open).toHaveBeenCalledWith(

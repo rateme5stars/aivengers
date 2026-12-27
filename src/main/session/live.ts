@@ -246,8 +246,11 @@ export class LiveSession {
         this.views[name] = { status: 'waiting', activity: [], setting: { model, effort, mode } }
         continue
       }
-      // Its questions went with the CLI that asked them.
-      const again: AgentView = { ...structuredClone(view), status: 'waiting' }
+      // Its questions went with the CLI that asked them; a turn that failed is still its last.
+      const again: AgentView = {
+        ...structuredClone(view),
+        status: view.status === 'failed' ? 'failed' : 'waiting'
+      }
       delete again.permissions
       this.views[name] = again
     }
@@ -429,12 +432,37 @@ export class LiveSession {
     if (this.stopped.delete(name)) end = { outcome: 'stopped' }
     // A session that closed ended its turns itself, and said so.
     if (this.closed) return { outcome: 'failed', error: 'The session closed during this turn.' }
-    if (end.outcome === 'failed') this.addActivity(name, { kind: 'error', text: end.error! })
+    // What the agent asked permission for went with its turn, however it ended.
+    this.withdrawPermissions(name)
+    if (end.outcome === 'failed') {
+      this.addActivity(name, { kind: 'error', text: end.error! })
+      // Whatever failed, the CLI is not trusted any more: the next message starts a new one.
+      this.dropAgentRoad(name)
+    }
     if (end.outcome === 'stopped')
       this.addActivity(name, { kind: 'error', text: 'You stopped this turn.' })
-    this.views[name].status = 'waiting'
+    this.views[name].status = end.outcome === 'failed' ? 'failed' : 'waiting'
     this.addActivity(name, { kind: 'turn_end' })
     return end
+  }
+
+  /**
+   * Ends the CLI of an agent and forgets its road: the next message opens a
+   * new one, which goes on with the conversation the agent had.
+   */
+  private dropAgentRoad(name: string): void {
+    const road = this.roads.get(name)
+    this.roads.delete(name)
+    road?.then(
+      (open) => {
+        try {
+          open.closeCli()
+        } catch {
+          // It is gone already.
+        }
+      },
+      () => {}
+    )
   }
 
   private openAgentRoad(agent: SessionAgent): Promise<AgentRoad> {

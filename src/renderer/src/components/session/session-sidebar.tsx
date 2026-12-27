@@ -14,6 +14,7 @@ import {
   SidebarTrigger
 } from '@/components/ui/sidebar'
 import { agentColor } from '@/lib/agents'
+import { cn } from '@/lib/utils'
 
 /** A view of the session that is no agent's own side: the room, the whiteboard… */
 export interface SessionView {
@@ -91,7 +92,12 @@ export function SessionSidebar({
                       )}
                       <span>{agent.name}</span>
                     </SidebarMenuButton>
-                    <SidebarMenuBadge className="font-normal text-muted-foreground">
+                    <SidebarMenuBadge
+                      className={cn(
+                        'font-normal',
+                        status === 'failed' ? 'text-destructive' : 'text-muted-foreground'
+                      )}
+                    >
                       {status}
                     </SidebarMenuBadge>
                   </SidebarMenuItem>

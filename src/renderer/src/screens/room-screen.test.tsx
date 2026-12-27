@@ -421,6 +421,51 @@ describe('RoomScreen', () => {
     expect(said[1]).toHaveTextContent('Only a.ts.')
   })
 
+  it('shows in the room that a turn of an agent failed, with why', () => {
+    show()
+    act(() =>
+      pushRoom(
+        session.id,
+        room({
+          entries: [{ kind: 'failed', by: 'Checker', text: 'Usage limit reached.', time: '' }]
+        })
+      )
+    )
+
+    const said = within(screen.getByRole('log', { name: 'Room' })).getAllByRole('listitem')
+    expect(said[0]).toHaveTextContent('Checker')
+    expect(said[0]).toHaveTextContent('its turn failed')
+    expect(said[0]).toHaveTextContent('Usage limit reached.')
+  })
+
+  it('says in the sidebar which agent failed its last turn, and still takes a message for it', async () => {
+    const user = userEvent.setup()
+    show()
+    act(() =>
+      push({
+        session: session.id,
+        version: version++,
+        agents: {
+          Builder: {
+            status: 'waiting',
+            activity: [],
+            setting: { model: 'm', effort: '', mode: '' }
+          },
+          Checker: { status: 'failed', activity: [], setting: { model: 'm', effort: '', mode: '' } }
+        }
+      })
+    )
+
+    const line = (name: string): HTMLElement =>
+      screen.getByRole('button', { name }).closest('li') as HTMLElement
+    expect(line('Checker')).toHaveTextContent('failed')
+    expect(line('Builder')).toHaveTextContent('waiting')
+
+    await user.type(screen.getByRole('textbox', { name: 'Message to the room' }), '@Checker again')
+    await user.keyboard('{Enter}')
+    expect(api.sendRoomMessage).toHaveBeenCalledWith(session.id, ['Checker'], 'again')
+  })
+
   it('closes the session from the foot of the sidebar', async () => {
     const { onClose } = show()
 

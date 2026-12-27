@@ -312,6 +312,14 @@ export class Free implements Mode {
     if (reply.trim() !== '') {
       this.entries.push({ kind: 'agent', by: agent, text: reply, time: this.now().toISOString() })
     }
+    if (end.outcome === 'failed') {
+      this.entries.push({
+        kind: 'failed',
+        by: agent,
+        text: end.error ?? 'Its turn failed.',
+        time: this.now().toISOString()
+      })
+    }
     // The turn that ended was the one on a question: the agent that asked gets its answer.
     const question = this.asked.get(agent)
     if (question !== undefined) {

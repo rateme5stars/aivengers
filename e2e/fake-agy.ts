@@ -20,6 +20,9 @@ import { basename, dirname, join } from 'node:path'
 // - "what do the others do" asks Antigravity 1 with the app's tool, and one that starts
 //   "[Question of" gets "Only a.txt."; "leave a note" writes a note; each notes what the
 //   tool answered;
+// - "crash now" gets no answer: the CLI is gone in the middle of the turn, as when it is
+//   killed; "crash while you ask" asks permission and is gone before the answer;
+// - "use up the plan" is answered with an error, "The plan is used up.": the CLI stays;
 // - "make a file" writes made.txt in the project, and says whether it could;
 // - any other gets "I read your message.".
 
@@ -136,6 +139,11 @@ function acp(): void {
   /** What ends the turn the agent is in. */
   let turn: ((stopReason: string) => void) | undefined
   let asked = 0
+  /** The CLI is gone, as when it is killed: nothing more comes from it. */
+  const crash = (): void => {
+    note('crash')
+    process.stdout.write('', () => process.exit(1))
+  }
   /** What the agent asked the app, by the id of its request. */
   const waiting = new Map<number | string, (result: unknown) => void>()
 
@@ -176,6 +184,24 @@ function acp(): void {
     turns += 1
     // The turn ends only when the app stops it: `session/cancel` ends it.
     if (/slow/i.test(message)) return
+    if (/crash now/i.test(message)) return crash()
+    if (/crash while you ask/i.test(message)) {
+      void ask('session/request_permission', {
+        sessionId: id,
+        toolCall: {
+          toolCallId: 'call-2',
+          title: 'touch b.txt',
+          kind: 'execute',
+          rawInput: { command: 'touch b.txt' }
+        },
+        options: [
+          { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
+        ]
+      })
+      setTimeout(crash, 1500)
+      return
+    }
     if (/permission/i.test(message)) {
       const call = {
         toolCallId: 'call-1',
@@ -298,6 +324,11 @@ function acp(): void {
         const parts = (params.prompt ?? []) as { text?: string }[]
         const text = parts.map((part) => part.text ?? '').join('')
         note(`prompt ${text}`)
+        if (/use up the plan/i.test(text)) {
+          const error = { code: -32000, message: 'The plan is used up.' }
+          process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, error })}\n`)
+          return
+        }
         let open = true
         const end = (stopReason: string): void => {
           if (!open) return

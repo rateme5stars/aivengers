@@ -176,7 +176,23 @@ describe('Free: what the user says in the room', () => {
     room.messagesAfterAgentTurn('Checker', { outcome: 'failed', error: 'No network.' }, '')
 
     expect(room.roomState().entries).toEqual([
-      { kind: 'agent', by: 'Builder', text: 'Done: a.ts', time: TIME }
+      { kind: 'agent', by: 'Builder', text: 'Done: a.ts', time: TIME },
+      { kind: 'failed', by: 'Checker', text: 'No network.', time: TIME }
+    ])
+  })
+
+  it('says in the room that a turn failed, with why, after what the agent wrote before', () => {
+    const { room } = open()
+
+    room.messagesAfterAgentTurn('Builder', { outcome: 'failed', error: 'It broke.' }, 'I start.')
+    room.messagesAfterAgentTurn('Checker', { outcome: 'failed' }, '')
+    // A turn the user stopped is no failure.
+    room.messagesAfterAgentTurn('Builder', { outcome: 'stopped' }, '')
+
+    expect(room.roomState().entries).toEqual([
+      { kind: 'agent', by: 'Builder', text: 'I start.', time: TIME },
+      { kind: 'failed', by: 'Builder', text: 'It broke.', time: TIME },
+      { kind: 'failed', by: 'Checker', text: 'Its turn failed.', time: TIME }
     ])
   })
 })
