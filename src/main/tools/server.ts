@@ -25,7 +25,8 @@ export interface AgentTool {
   description: string
   /** What a call takes, as a JSON Schema of an object. */
   inputSchema: { type: 'object'; properties?: Record<string, unknown>; required?: string[] }
-  call: (input: Record<string, unknown>) => ToolAnswer
+  /** A call may take time, such as one that waits for another agent: the agent waits for its answer. */
+  call: (input: Record<string, unknown>) => ToolAnswer | Promise<ToolAnswer>
 }
 
 /** What the app's tools tell one agent. */
@@ -129,7 +130,7 @@ export class AppTools {
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       const own = more.find((tool) => tool.name === params.name)
       if (own !== undefined) {
-        const answer = own.call(params.arguments ?? {})
+        const answer = await own.call(params.arguments ?? {})
         return {
           content: [{ type: 'text', text: answer.text }],
           ...(answer.failed ? { isError: true } : {})

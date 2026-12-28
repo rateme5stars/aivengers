@@ -9,7 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { ProjectScreen } from '@/screens/project-screen'
 import { ProjectsScreen } from '@/screens/projects-screen'
-import { SessionScreen } from '@/screens/session-screen'
+import { RoomScreen } from '@/screens/room-screen'
 
 /**
  * A tab of the window: the list of projects, one project, or the session
@@ -163,7 +163,7 @@ function App(): React.JSX.Element {
           <div key={tab.key} hidden={tab.key !== active} className="flex min-h-0 flex-1 flex-col">
             {tab.open !== null ? (
               // Closing a session goes back to its project.
-              <SessionScreen
+              <RoomScreen
                 session={tab.open.session}
                 catalogs={tab.open.catalogs}
                 shown={tab.key === active}

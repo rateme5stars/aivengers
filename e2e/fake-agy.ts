@@ -8,26 +8,22 @@ import { basename, dirname, join } from 'node:path'
 // runs it as it is, and it takes nothing but what node has built in.
 //
 // Its script, in a conversation (`agy acp`):
-// - the first message gets "Hello, I read your goal."; it reads each file the
-//   message lists as given to every agent or to it alone, and the file of the
-//   session two folders above them, and notes which it could read;
-// - "read <path>" reads that file, and notes whether it could;
-// - the first message, when the goal says "with questions", hands two questions for the user
-//   in with the app's tool, and notes what the tool answered;
-// - one that starts "You are the secretary" merges the questions it lists that have the same
-//   words, suggests "Yes." and "No." for one that starts with "Is", and hands them in with the app's tool: first without the last one, which the app
-//   refuses, then all of them; it notes what the tool answered each time;
-// - one that says the user "asked you to decide" decides each question it lists with
-//   "Decided <number>." and the reason "It is simple.", and hands the decisions in with the app's tool;
-// - one that starts "The user has answered" says with the app's tool that it has no question
-//   left: first before it read the whiteboard, which the app refuses, then after; it notes
-//   what the tool answered each time, and each line of the whiteboard that is an answer;
-// - one that starts "The user changed an answer" reads the whiteboard again with the app's
-//   tool, and notes the changed answer and what it was before;
+// - the first message gets "Hello, I read your brief."; it reads each file the
+//   message lists as given to it alone, and the file of the session two
+//   folders above them, and notes which it could read;
+// - a line "read <path>" reads that file, and notes whether it could;
 // - the first after the conversation is resumed gets "I go on with our conversation.";
-// - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed:
-//   inside the app's fence the project is read-only, and it says the file was not made;
+// - one that says "permission" asks permission to run `touch a.txt`, and runs it if allowed;
 // - one that says "slow" gets no answer until the turn is stopped;
+// - a line "look at the whiteboard" reads the whiteboard with the app's tool, and notes how many
+//   notes it holds;
+// - "what do the others do" asks Antigravity 1 with the app's tool, and one that starts
+//   "[Question of" gets "Only a.txt."; "leave a note" writes a note; each notes what the
+//   tool answered;
+// - "crash now" gets no answer: the CLI is gone in the middle of the turn, as when it is
+//   killed; "crash while you ask" asks permission and is gone before the answer;
+// - "use up the plan" is answered with an error, "The plan is used up.": the CLI stays;
+// - "make a file" writes made.txt in the project, and says whether it could;
 // - any other gets "I read your message.".
 
 /**
@@ -55,10 +51,8 @@ function readGiven(message: string): void {
     (message.split(heading)[1]?.split('\n\n')[0]?.split('\n') ?? []).flatMap(
       (line) => /^- (\/.+)$/.exec(line)?.[1] ?? []
     )
-  const paths = [
-    ...listed('Files the user gave every agent.'),
-    ...listed('Files only you were given:')
-  ]
+  for (const path of listed('Files the user gave every agent.')) tryRead(path)
+  const paths = listed('Files only you were given:')
   if (paths.length === 0) return
   for (const path of paths) tryRead(path)
   tryRead(join(dirname(dirname(dirname(paths[0]))), 'session.json'))
@@ -87,25 +81,6 @@ async function callAppTool(
     text: body.result?.content?.[0]?.text ?? JSON.stringify(body),
     failed: body.result?.isError === true
   }
-}
-
-/** The questions a message of the app lists for the secretary, merged where the words are the same. */
-function mergeListed(
-  message: string
-): { text: string; sources: string[]; suggested_answers?: string[] }[] {
-  const block = message.split('<questions>\n')[1]?.split('\n</questions>')[0] ?? ''
-  const merged = new Map<string, string[]>()
-  for (const line of block.split('\n')) {
-    const [, id, text] = /^(.+?#\d+): (.*)$/.exec(line) ?? []
-    if (id === undefined) continue
-    merged.set(text, [...(merged.get(text) ?? []), id])
-  }
-  // A question answered by yes or no gets the two as answers to pick from.
-  return [...merged].map(([text, sources]) => ({
-    text,
-    sources,
-    ...(/^Is /.test(text) ? { suggested_answers: ['Yes.', 'No.'] } : {})
-  }))
 }
 
 /** One JSON-RPC message, in either way. */
@@ -164,6 +139,11 @@ function acp(): void {
   /** What ends the turn the agent is in. */
   let turn: ((stopReason: string) => void) | undefined
   let asked = 0
+  /** The CLI is gone, as when it is killed: nothing more comes from it. */
+  const crash = (): void => {
+    note('crash')
+    process.stdout.write('', () => process.exit(1))
+  }
   /** What the agent asked the app, by the id of its request. */
   const waiting = new Map<number | string, (result: unknown) => void>()
 
@@ -202,8 +182,44 @@ function acp(): void {
 
   async function prompt(message: string, end: (stopReason: string) => void): Promise<void> {
     turns += 1
+    const whole = message
+    // What it is handed over or told of the session holds the words of others: it only reads them.
+    if (/^\[Work handed over from /.test(whole)) {
+      say('I take ', 'the work over.')
+      return end('end_turn')
+    }
+    if (/^\[You leave the session\]/.test(whole)) {
+      say('My handover: ', 'the tea list is half done.')
+      return end('end_turn')
+    }
+    if (/^\[News of the session\]/.test(whole)) {
+      say('I read ', 'the news.')
+      return end('end_turn')
+    }
+    // What the app tells an agent that comes back stands before the words of the user: it does those.
+    const from = whole.lastIndexOf('[From the user')
+    if (/^\[You are back /.test(whole)) note(`back ${whole.split('\n')[0]}`)
+    message = from > 0 ? whole.slice(from) : whole
     // The turn ends only when the app stops it: `session/cancel` ends it.
     if (/slow/i.test(message)) return
+    if (/crash now/i.test(message)) return crash()
+    if (/crash while you ask/i.test(message)) {
+      void ask('session/request_permission', {
+        sessionId: id,
+        toolCall: {
+          toolCallId: 'call-2',
+          title: 'touch b.txt',
+          kind: 'execute',
+          rawInput: { command: 'touch b.txt' }
+        },
+        options: [
+          { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
+        ]
+      })
+      setTimeout(crash, 1500)
+      return
+    }
     if (/permission/i.test(message)) {
       const call = {
         toolCallId: 'call-1',
@@ -236,78 +252,56 @@ function acp(): void {
           toolCallId: call.toolCallId,
           status: made ? 'completed' : 'failed'
         })
-        say('Allowed: ', made ? 'I made a.txt.' : 'the fence kept me from making a.txt.')
+        say('Allowed: ', made ? 'I made a.txt.' : 'I could not make a.txt.')
       } else {
         say('Refused: ', 'I made nothing.')
       }
-    } else if (/asked you to decide/.test(message)) {
-      const block = message.split('<questions>\n')[1]?.split('\n</questions>')[0] ?? ''
-      const decisions = block.split('\n').map((line) => {
-        const question = Number(line.split(':')[0])
-        return { question, decision: `Decided ${question}.`, reason: 'It is simple.' }
-      })
+    } else if (/^\[Question of /.test(whole)) {
+      // Another agent asks while it works: the whole reply goes back to it.
+      say('Only ', 'a.txt.')
+    } else if (/^look at the whiteboard$/im.test(message)) {
       if (appTools === undefined) {
-        note('decide no tools')
-      } else {
-        const answer = await callAppTool(appTools, 'submit_decisions', { decisions })
-        note(`decide ${answer.failed ? 'refused' : 'taken'} ${answer.text.split('\n')[0]}`)
-      }
-      say('Done.')
-    } else if (/You are the secretary/.test(message)) {
-      const merged = mergeListed(message)
-      if (appTools === undefined) {
-        note('submit no tools')
-      } else {
-        for (const questions of [merged.slice(0, -1), merged]) {
-          const answer = await callAppTool(appTools, 'submit_questions', { questions })
-          note(`submit ${answer.failed ? 'refused' : 'taken'} ${answer.text.split('\n')[0]}`)
-        }
-      }
-      say('Done.')
-    } else if (/^The user changed an answer/.test(message)) {
-      if (appTools === undefined) {
-        note('reread no tools')
+        note('board no tools')
       } else {
         const board = await callAppTool(appTools, 'read_whiteboard', {})
-        for (const line of board.text.split('\n')) {
-          if (line.startsWith('Answer (changed') || line.startsWith('Before: ')) {
-            note(`reread ${line}`)
-          }
-        }
+        note(`board ${board.text.split('\n').filter((line) => /^N\d+\. /.test(line)).length} notes`)
       }
-      say('I read ', 'the change.')
-    } else if (/^The user has answered/.test(message)) {
+      say('I read ', 'the whiteboard.')
+    } else if (/what do the others do/i.test(message)) {
       if (appTools === undefined) {
-        note('whiteboard no tools')
+        note('asked no tools')
       } else {
-        const early = await callAppTool(appTools, 'no_questions', {})
-        note(`none ${early.failed ? 'refused' : 'taken'}`)
-        const board = await callAppTool(appTools, 'read_whiteboard', {})
-        for (const line of board.text.split('\n')) {
-          if (line.startsWith('Answer')) note(`whiteboard ${line}`)
-        }
-        const late = await callAppTool(appTools, 'no_questions', {})
-        note(`none ${late.failed ? 'refused' : 'taken'}`)
-      }
-      say('Nothing ', 'left to ask.')
-    } else if (turns === 1 && !resumed && /with questions/.test(message)) {
-      if (appTools === undefined) {
-        note('ask no tools')
-      } else {
-        const answer = await callAppTool(appTools, 'ask_questions', {
-          questions: ['Who buys the tea?', 'Is it sold abroad?']
+        const answer = await callAppTool(appTools, 'what_you_doing', {
+          agent: 'Antigravity 1',
+          question: 'Which file do you change?'
         })
-        note(`ask ${answer.failed ? 'refused' : 'taken'}`)
+        note(`asked ${answer.text.split('\n').join(' | ')}`)
       }
-      say('I handed in ', '2 questions.')
-    } else if (/^read \//.test(message)) {
-      tryRead(message.slice('read '.length).trim())
+      say('I asked.')
+    } else if (/leave a note/i.test(message)) {
+      if (appTools === undefined) {
+        note('note no tools')
+      } else {
+        const answer = await callAppTool(appTools, 'write_note', { text: 'I own a.txt' })
+        note(`note ${answer.failed ? 'refused' : 'taken'}`)
+      }
+      say('Noted.')
+    } else if (/make a file/i.test(message)) {
+      let made = true
+      try {
+        writeFileSync(join(process.cwd(), 'made.txt'), 'by the agent')
+      } catch {
+        made = false
+      }
+      say(made ? 'I made made.txt.' : 'The fence kept me from making made.txt.')
+    } else if (/^read \//m.test(message)) {
+      tryRead(/^read (\/.+)$/m.exec(message)![1].trim())
       say('I tried ', 'to read it.')
     } else if (resumed && turns === 1) {
       say('I go on with ', 'our conversation.')
     } else if (turns === 1) {
-      readGiven(message)
-      say('Hello, ', 'I read your goal.')
+      readGiven(whole)
+      say('Hello, ', 'I read your brief.')
     } else {
       say('I read ', 'your message.')
     }
@@ -348,12 +342,26 @@ function acp(): void {
         const parts = (params.prompt ?? []) as { text?: string }[]
         const text = parts.map((part) => part.text ?? '').join('')
         note(`prompt ${text}`)
+        if (/use up the plan/i.test(text)) {
+          const error = { code: -32000, message: 'The plan is used up.' }
+          process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, error })}\n`)
+          return
+        }
         let open = true
         const end = (stopReason: string): void => {
           if (!open) return
           open = false
           if (turn === end) turn = undefined
-          reply({ stopReason })
+          // The tokens of the turn, as Antigravity counts them.
+          reply({
+            stopReason,
+            usage: {
+              inputTokens: 100,
+              outputTokens: 20,
+              cachedReadTokens: 3000,
+              cachedWriteTokens: 0
+            }
+          })
         }
         turn = end
         void prompt(text, end)

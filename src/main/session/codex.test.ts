@@ -187,7 +187,6 @@ describe('openCodex', () => {
 describe('Codex inside the fence', () => {
   const fence: Fence = {
     project: '/Users/ann/shop',
-    readonly: false,
     temp: [],
     closed: [{ path: '/Users/ann/shop/.env', dir: false }],
     open: [
@@ -225,10 +224,6 @@ describe('Codex inside the fence', () => {
     expect(codexConfig('', fence)).toMatchObject({
       permissions: { [FENCE_PROFILE]: { extends: ':workspace' } }
     })
-    // While the agents change no file of the project, Codex only reads, whatever the mode.
-    expect(codexConfig(':workspace', { ...fence, readonly: true })).toMatchObject({
-      permissions: { [FENCE_PROFILE]: { extends: ':read-only' } }
-    })
     expect(codexConfig(':danger-full-access', fence)).toEqual({
       default_permissions: ':danger-full-access'
     })
@@ -237,7 +232,11 @@ describe('Codex inside the fence', () => {
       codexTools({ name: 'aivengers', url: 'http://127.0.0.1:4000/mcp/abc', tools: ['rules'] })
     ).toEqual({
       mcp_servers: {
-        aivengers: { url: 'http://127.0.0.1:4000/mcp/abc', default_tools_approval_mode: 'approve' }
+        aivengers: {
+          url: 'http://127.0.0.1:4000/mcp/abc',
+          default_tools_approval_mode: 'approve',
+          tool_timeout_sec: 3600
+        }
       }
     })
     expect(codexConfig('')).toBeUndefined()

@@ -49,13 +49,7 @@ export function pathRule(
   const closed = whyPathIsClosed(fence, path, platform)
   if (closed !== undefined) return { read: false, write: false, why: `Closed: ${closed}.` }
   if (isInside(fence.project, path)) {
-    return fence.readonly
-      ? {
-          read: true,
-          write: false,
-          why: 'In the project, which is read-only for now: the app writes the plan.'
-        }
-      : { read: true, write: true, why: 'In the project.' }
+    return { read: true, write: true, why: 'In the project.' }
   }
   // The deepest opening decides: a CLI's programs are only read, in the folder it writes.
   const open = fence.open
@@ -109,9 +103,7 @@ export function fenceRules(fence: Fence): string {
     '',
     `AIvengers, the app you work in, runs you and every command you start in a sandbox of the system. ${REFUSED}`,
     '',
-    fence.readonly
-      ? `- The project, ${fence.project}: you can read it and run commands in it, but nothing in it can be made or changed for now: the app writes the plan. What you would write, put in your answer instead.`
-      : `- The project, ${fence.project}: you can read and change it.`,
+    `- The project, ${fence.project}: you can read and change it.`,
     '- Files that hold secrets by their name cannot be read, anywhere in the project: .env and .env.*, keys such as *.pem, *.key and id_rsa, .npmrc, .netrc, .git-credentials. Their examples, such as .env.example, stay open.',
     ...(closed.length > 0 ? [`- The user closed these paths: ${closed.join(', ')}.`] : []),
     ...fence.open
@@ -130,14 +122,9 @@ export function fenceRules(fence: Fence): string {
  * What an agent inside the fence is told with its first message: a write
  * that fails then makes sense to it, and it knows where to look.
  */
-export function fenceNote(fence: Fence): string {
+export function fenceNote(): string {
   return [
     'A note from AIvengers, the app you work in:',
-    ...(fence.readonly
-      ? [
-          '- The project is read-only for now: you can read its files and run commands, but nothing in it can be made or changed. A write there fails with "Operation not permitted" or "Read-only file system". What you would write, put in your answer instead.'
-        ]
-      : []),
     '- Files that hold secrets, such as .env files and keys, and the paths the user closed cannot be read.',
     '- Outside the project, only your own files and temporary folders can be written.',
     `- The tool "${RULES_TOOL.name}" of the server "${RULES_TOOL.server}" says what you can read and write, and why something is refused.`,

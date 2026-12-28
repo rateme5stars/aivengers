@@ -61,7 +61,7 @@ export function SessionList({
   /** The session being deleted: its agents' CLIs take a few seconds. */
   deleting?: string
   onOpen: (session: string) => void
-  /** An empty name goes back to the first line of the session's goal. */
+  /** An empty name goes back to the one the session started with. */
   onRename: (session: string, title: string) => void
   /** Deletes the session, and the conversation each agent has in its own CLI. */
   onDelete: (session: string) => void
@@ -175,8 +175,7 @@ export function SessionList({
               <DialogHeader>
                 <DialogTitle>Rename the session</DialogTitle>
                 <DialogDescription>
-                  The name shows in this list. The goal of the session and what the agents did in it
-                  stay as they are.
+                  The name shows in this list. What was said in the session stays as it is.
                 </DialogDescription>
               </DialogHeader>
               <div className="flex flex-col gap-2">
@@ -189,8 +188,7 @@ export function SessionList({
                   onChange={(event) => setDraft(event.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                  A session starts with the first line of its goal. Leave it empty to go back to
-                  that.
+                  Leave it empty to go back to the name the session started with.
                 </p>
               </div>
               <DialogFooter>

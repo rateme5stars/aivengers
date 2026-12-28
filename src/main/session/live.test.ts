@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Session, SessionSnapshot } from '../../shared/api'
-import type { AgentRoad, Listener } from './agent'
+import { NeedsNewStart, type AgentRoad, type Listener } from './agent'
 import type { Fence } from '../fence/rules'
 import { fenceNote, pathRuleText } from '../fence/explain'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -11,7 +11,7 @@ import { fenceTools, LiveSession, withFirstNote, withGivenFolders, type Opener }
 const SESSION: Session = {
   id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
   project: { name: 'my-site', path: '/work/my-site' },
-  goal: 'A shop that sells tea.',
+  mode: 'free',
   agents: [
     {
       brand: 'claude',
@@ -216,7 +216,6 @@ describe('LiveSession', () => {
     expect(session.readLastTurnReply('Planner')).toBe('Shops.')
     expect(session.readLastTurnReply('Critic')).toBe('')
     expect(() => session.readLastTurnReply('Nobody')).toThrow('No agent of the session')
-    expect(session.listAgentNames()).toEqual(['Planner', 'Critic'])
   })
 
   it('opens the agent in the project folder with its first message, and shows the turn', async () => {
@@ -247,7 +246,7 @@ describe('LiveSession', () => {
         { kind: 'sent', text: 'Hello' },
         { kind: 'tool', tool: 'Read', detail: 'package.json' },
         { kind: 'text', text: 'Hi.' },
-        { kind: 'turn_end' }
+        { kind: 'turn_end', ms: expect.any(Number) }
       ]
     })
     // The other agent was sent nothing.
@@ -283,7 +282,7 @@ describe('LiveSession', () => {
     expect(() => session.agent('Critic').sendMessage('  ')).toThrow('The message is empty.')
   })
 
-  it('shows why a turn failed, and the agent waits again', async () => {
+  it('shows why a turn failed, and says the agent failed until its next turn', async () => {
     const { open, turns } = roads()
     const { session, last } = live(open)
 
@@ -293,13 +292,144 @@ describe('LiveSession', () => {
     await settle()
 
     expect(last().agents.Planner).toMatchObject({
-      status: 'waiting',
+      status: 'failed',
       activity: [
         { kind: 'sent', text: 'Hello' },
         { kind: 'error', text: 'It broke.' },
-        { kind: 'turn_end' }
+        { kind: 'turn_end', ms: expect.any(Number) }
       ]
     })
+    // It takes its next message as any agent that waits.
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(last().agents.Planner.status).toBe('working')
+    turns[1].answer('Done.')
+    expect(await next).toEqual({ outcome: 'done' })
+    expect(last().agents.Planner.status).toBe('waiting')
+  })
+
+  it('ends the CLI of a turn that failed, whatever failed: the next message starts a new one, in the same conversation', async () => {
+    const { open, turns, road } = roads()
+    const { session } = live(open)
+
+    const failed = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.session('abc-123')
+    turns[0].fail(new Error('Usage limit reached.'))
+    await failed
+    await settle()
+
+    expect(road.closeCli).toHaveBeenCalledTimes(1)
+    // No CLI starts before a message comes.
+    expect(open).toHaveBeenCalledTimes(1)
+
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'Planner' }),
+      '/work/my-site',
+      expect.anything(),
+      'abc-123'
+    )
+    expect(turns[1].text).toBe('Again')
+    turns[1].answer('Done.')
+    expect(await next).toEqual({ outcome: 'done' })
+  })
+
+  it('keeps the CLI of a turn that is done or was stopped', async () => {
+    const { open, turns, road } = roads()
+    const { session } = live(open)
+
+    const done = session.agent('Planner').sendMessage('One')
+    await settle()
+    turns[0].answer('Done.')
+    await done
+    const stopped = session.agent('Planner').sendMessage('Two')
+    await settle()
+    await session.agent('Planner').stopTurn()
+    turns[1].fail(new Error('error_during_execution'))
+    expect(await stopped).toEqual({ outcome: 'stopped' })
+    const again = session.agent('Planner').sendMessage('Three')
+    await settle()
+    turns[2].answer('Done.')
+    await again
+
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(road.closeCli).not.toHaveBeenCalled()
+  })
+
+  it('leaves the CLI of the other agents when the turn of one failed', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const planner = session.agent('Planner').sendMessage('One')
+    const critic = session.agent('Critic').sendMessage('Two')
+    await settle()
+
+    turns[0].fail(new Error('It broke.'))
+    await planner
+    await settle()
+
+    expect(road.closeCli).toHaveBeenCalledTimes(1)
+    expect(last().agents.Critic.status).toBe('working')
+    turns[1].answer('Done.')
+    expect(await critic).toEqual({ outcome: 'done' })
+    expect(last().agents).toMatchObject({
+      Planner: { status: 'failed' },
+      Critic: { status: 'waiting' }
+    })
+  })
+
+  it('takes a new setting after a turn that failed without telling the CLI that is gone, and starts the next with it', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const failed = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].fail(new Error('It broke.'))
+    await failed
+
+    const change = { model: 'haiku', effort: '', mode: 'plan' }
+    await session.configureAgent('Planner', change)
+
+    expect(road.changeSetting).not.toHaveBeenCalled()
+    expect(last().agents.Planner.setting).toEqual(change)
+    session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'Planner', ...change }),
+      '/work/my-site',
+      expect.anything(),
+      undefined
+    )
+  })
+
+  it('takes back what an agent asked permission for when its turn ends, however it ends', async () => {
+    const { open, turns } = roads()
+    const { session, last } = live(open)
+
+    // Failed: the CLI went while it asked.
+    const failed = session.agent('Planner').sendMessage('Run it.')
+    await settle()
+    const asked = turns[0].listen.ask({ tool: 'shell', detail: 'npm test' })
+    await settle()
+    const id = last().agents.Planner.permissions![0].id
+    turns[0].fail(new Error('The CLI stopped before it answered.'))
+    await failed
+    expect(await asked).toBeUndefined()
+    expect(last().agents.Planner.permissions).toBeUndefined()
+    expect(() => session.answerPermission('Planner', id, true)).toThrow(
+      'does not wait for this permission any more'
+    )
+
+    // Done: the CLI ended its turn and left a question behind.
+    const done = session.agent('Critic').sendMessage('Run it.')
+    await settle()
+    const left = turns[1].listen.ask({ tool: 'shell', detail: 'ls' })
+    await settle()
+    turns[1].answer('Done.')
+    await done
+    expect(await left).toBeUndefined()
+    expect(last().agents.Critic.permissions).toBeUndefined()
   })
 
   it('shows why the CLI could not open, and tries again with the next message', async () => {
@@ -332,7 +462,7 @@ describe('LiveSession', () => {
 
     expect(last().agents.Planner.activity.slice(1)).toEqual([
       { kind: 'error', text: 'You stopped this turn.' },
-      { kind: 'turn_end' }
+      { kind: 'turn_end', ms: expect.any(Number) }
     ])
   })
 
@@ -413,6 +543,11 @@ describe('LiveSession', () => {
     const session = new LiveSession(SESSION, () => {}, open, kept)
 
     expect(session.snapshot().agents.Planner).toEqual({ ...kept.Planner, status: 'waiting' })
+    // A turn that failed is still the last of the agent when the session opens again.
+    const failed = new LiveSession(SESSION, () => {}, open, {
+      Planner: { ...kept.Planner, status: 'failed' }
+    })
+    expect(failed.snapshot().agents.Planner.status).toBe('failed')
     session.agent('Planner').sendMessage('Again')
     await settle()
     expect(open).toHaveBeenCalledWith(
@@ -436,7 +571,7 @@ describe('LiveSession', () => {
       activity: [
         { kind: 'sent', text: 'Hello' },
         { kind: 'error', text: 'The session closed during this turn.' },
-        { kind: 'turn_end' }
+        { kind: 'turn_end', ms: expect.any(Number) }
       ]
     })
   })
@@ -455,10 +590,237 @@ describe('LiveSession', () => {
   })
 })
 
+describe('LiveSession: a change the CLI takes only when it starts', () => {
+  const change = { model: 'm', effort: '', mode: 'read-only' }
+
+  it('ends the CLI, and the next message opens it with the change', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const first = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].answer('Hi.')
+    await first
+
+    road.changeSetting.mockRejectedValueOnce(new NeedsNewStart('Only in a new session.'))
+    await session.configureAgent('Planner', change)
+    await settle()
+    expect(road.closeCli).toHaveBeenCalledTimes(1)
+    expect(last().agents.Planner.setting).toEqual(change)
+
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open.mock.calls.at(-1)![0]).toMatchObject({ name: 'Planner', ...change })
+    turns[1].answer('Hi.')
+    await next
+  })
+
+  it('waits for the end of the turn the agent is in, and changes nothing', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    const before = last().agents.Planner.setting
+
+    road.changeSetting.mockRejectedValueOnce(new NeedsNewStart('Only in a new session.'))
+    await expect(session.configureAgent('Planner', change)).rejects.toThrow(
+      'Planner takes this change only when its CLI starts again: make it once its turn has ended.'
+    )
+    expect(road.closeCli).not.toHaveBeenCalled()
+    expect(last().agents.Planner.setting).toEqual(before)
+    turns[0].answer('Hi.')
+    await turn
+  })
+
+  it('takes during a turn a change the CLI takes at once', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+
+    await session.configureAgent('Planner', change)
+    expect(road.changeSetting).toHaveBeenCalledWith(change)
+    expect(last().agents.Planner.setting).toEqual(change)
+    expect(last().agents.Planner.status).toBe('working')
+    turns[0].answer('Hi.')
+    await turn
+  })
+})
+
+describe('LiveSession: what the CLI says it runs with', () => {
+  it('shows the mode the CLI says it is in, and opens it again with that mode', async () => {
+    const { open, turns } = roads()
+    const { session, last } = live(open)
+
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.setting({ mode: 'manual' })
+    expect(last().agents.Planner.setting.mode).toBe('manual')
+    turns[0].fail(new Error('It died.'))
+    await turn
+
+    // The road was dropped with the failure: the next one opens as the agent now is.
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(open.mock.calls.at(-1)![0]).toMatchObject({ name: 'Planner', mode: 'manual' })
+    turns[1].answer('Hi.')
+    await next
+  })
+})
+
+describe('LiveSession: what a turn used', () => {
+  it('keeps with the end of a turn how long it ran and the tokens its CLI counted, part by part', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.usage({ input: 10, output: 1, cacheRead: 100, cacheWrite: 0 })
+    turns[0].listen.usage({ input: 5, output: 2, cacheRead: 50, cacheWrite: 7, costUsd: 0.01 })
+    turns[0].answer('Hi.')
+    await turn
+
+    expect(session.snapshot().agents.Planner.activity.at(-1)).toEqual({
+      kind: 'turn_end',
+      ms: expect.any(Number),
+      usage: { input: 15, output: 3, cacheRead: 150, cacheWrite: 7, costUsd: 0.01 }
+    })
+
+    // The next turn starts from nothing; a CLI that counts nothing leaves no count.
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    turns[1].answer('Hi.')
+    await next
+    expect(session.snapshot().agents.Planner.activity.at(-1)).toEqual({
+      kind: 'turn_end',
+      ms: expect.any(Number)
+    })
+  })
+
+  it('keeps what was counted before a turn failed', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.usage({ input: 10, output: 1, cacheRead: 0, cacheWrite: 0 })
+    turns[0].fail(new Error('It died.'))
+    await turn
+
+    expect(session.snapshot().agents.Planner.activity.at(-1)).toMatchObject({
+      kind: 'turn_end',
+      usage: { input: 10, output: 1 }
+    })
+  })
+})
+
+describe('LiveSession: agents that come and go', () => {
+  /** A session of its own: the test adds agents to it. */
+  function grows(open: Opener): { session: LiveSession; listed: Session } {
+    const listed: Session = { ...SESSION, agents: [...SESSION.agents] }
+    return { session: new LiveSession(listed, () => {}, open), listed }
+  }
+
+  it('takes in an agent the session lists, and opens its CLI with its first message', async () => {
+    const { open, turns } = roads()
+    const { session, listed } = grows(open)
+    expect(() => session.addAgent('Helper')).toThrow()
+    listed.agents.push({
+      brand: 'agy',
+      name: 'Helper',
+      title: 'Antigravity',
+      model: 'fast',
+      effort: '',
+      mode: 'auto'
+    })
+
+    session.addAgent('Helper')
+
+    expect(session.snapshot().agents.Helper).toEqual({
+      status: 'waiting',
+      activity: [],
+      setting: { model: 'fast', effort: '', mode: 'auto' }
+    })
+    expect(() => session.addAgent('Helper')).toThrow('in the session already')
+    const turn = session.agent('Helper').sendMessage('Hello')
+    await settle()
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Helper', brand: 'agy' }),
+      '/work/my-site',
+      expect.anything(),
+      undefined
+    )
+    turns[0].answer('Hi.')
+    expect(await turn).toEqual({ outcome: 'done' })
+  })
+
+  it('ends the CLI of an agent that rests and keeps its conversation for the next message', async () => {
+    const { open, turns, road } = roads()
+    const { session } = live(open)
+    const first = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.session('abc-123')
+    // In a turn, its CLI is not ended.
+    expect(() => session.closeAgentCli('Planner')).toThrow('still working')
+    turns[0].answer('Hi.')
+    await first
+
+    session.closeAgentCli('Planner')
+    await settle()
+
+    expect(road.closeCli).toHaveBeenCalledTimes(1)
+    expect(session.readAgentWork('Planner').hasConversation).toBe(true)
+    const next = session.agent('Planner').sendMessage('Back?')
+    await settle()
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'Planner' }),
+      '/work/my-site',
+      expect.anything(),
+      'abc-123'
+    )
+    turns[1].answer('Back.')
+    await next
+  })
+
+  it('forgets the conversation of an agent, and gives the id it had', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+    expect(session.forgetAgentConversation('Planner')).toBeUndefined()
+    const first = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.session('abc-123')
+    turns[0].answer('Hi.')
+    await first
+
+    expect(session.forgetAgentConversation('Planner')).toBe('abc-123')
+
+    expect(session.readAgentWork('Planner').hasConversation).toBe(false)
+    expect(session.snapshot().agents.Planner.sessionId).toBeUndefined()
+  })
+
+  it('says when the CLI started a new conversation in place of the one the agent had', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+    const first = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.session('abc-123')
+    turns[0].answer('Hi.')
+    // The first conversation of an agent is no new one.
+    expect(await first).toEqual({ outcome: 'done' })
+    session.closeAgentCli('Planner')
+
+    const next = session.agent('Planner').sendMessage('Back?')
+    await settle()
+    turns[1].listen.session('other-456')
+    turns[1].answer('Who are you?')
+
+    expect(await next).toEqual({ outcome: 'done', newConversation: true })
+  })
+})
+
 describe('the note of the fence', () => {
   const fence: Fence = {
     project: '/Users/ann/shop',
-    readonly: true,
     closed: [],
     open: [],
     roots: ['/Users'],
@@ -468,11 +830,9 @@ describe('the note of the fence', () => {
   }
 
   it('tells the agent what the fence keeps it from, and why a write fails', () => {
-    const note = fenceNote(fence)
-    expect(note).toContain('The project is read-only for now')
-    expect(note).toContain('"Operation not permitted"')
+    const note = fenceNote()
     expect(note).toContain('.env files and keys')
-    expect(fenceNote({ ...fence, readonly: false })).not.toContain('read-only')
+    expect(note).toContain('only your own files and temporary folders can be written')
   })
 
   it('goes with the first message only, before the words of the user', async () => {

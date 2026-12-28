@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { promisify } from 'util'
 import { describe, expect, it } from 'vitest'
-import type { Activity, AgentSetting } from '../../shared/api'
+import type { Activity, AgentSetting, TurnUsage } from '../../shared/api'
 import { locateAgents, type Located } from '../agents/agents'
 import { runCli } from '../agents/run'
 import { openAgy } from './agy'
@@ -14,6 +14,7 @@ import { openCodex } from './codex'
 import { forgetConversation } from './forget'
 import { openGrok } from './grok'
 import type { AgentRoad, Listener } from './agent'
+import { addUsage } from './usage'
 
 // Runs the user's real CLIs, one short turn each on a cheap setting, then
 // deletes the conversation it made: it uses a little of each plan, so it
@@ -80,8 +81,11 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
       await writeFile(join(folder, 'note.txt'), 'The secret word is lantern.\n')
       const heard: Activity[] = []
       let conversation: string | undefined
+      const counted: TurnUsage[] = []
       const listen: Listener = {
         activity: (activity) => heard.push(activity),
+        usage: (usage) => counted.push(usage),
+        setting: () => {},
         session: (id) => (conversation = id),
         // Nobody to ask: the turn reads a file only, which needs no permission.
         ask: async () => false
@@ -95,6 +99,14 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
         console.log(`${brand} on the way: ${JSON.stringify(heard).slice(0, 600)}`)
         expect(answer.toLowerCase()).toContain('lantern')
         expect(heard.some((activity) => activity.kind === 'tool')).toBe(true)
+        // The CLI counted the tokens of the turn: some were read, some were written.
+        console.log(`${brand} counted: ${JSON.stringify(counted)}`)
+        const used = counted.reduce<TurnUsage | undefined>(
+          (sum, one) => addUsage(sum, one),
+          undefined
+        )
+        expect(used!.input + used!.cacheRead + used!.cacheWrite).toBeGreaterThan(0)
+        expect(used!.output).toBeGreaterThan(0)
         expect(conversation).toMatch(/^[0-9a-f-]{20,}$/)
         expect(await kept(brand, located, conversation!, folder)).toBe(true)
 
@@ -136,6 +148,8 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
     let conversation: string | undefined
     const listen: Listener = {
       activity: () => {},
+      usage: () => {},
+      setting: () => {},
       session: (id) => (conversation = id),
       ask: async () => false
     }

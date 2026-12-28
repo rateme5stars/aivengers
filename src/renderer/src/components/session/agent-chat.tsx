@@ -157,7 +157,8 @@ export function AgentChat({
   catalog,
   onSay,
   onStop,
-  onConfigure
+  onConfigure,
+  closed
 }: {
   agent: Session['agents'][number]
   view: AgentView
@@ -167,6 +168,8 @@ export function AgentChat({
   /** Stops the turn the agent is in. */
   onStop: () => void
   onConfigure: (change: AgentChange) => void
+  /** Why it takes no message, as when it left the session: shown in place of the field. */
+  closed?: string
 }): React.JSX.Element {
   const last = view.activity.at(-1)
   const [listRef, onListScroll] = useStickToBottom<HTMLDivElement>(
@@ -188,6 +191,7 @@ export function AgentChat({
           catalog={catalog}
           setting={view.setting}
           sessionId={view.sessionId}
+          working={view.status === 'working'}
           onChange={onConfigure}
         />
       )}
@@ -212,14 +216,20 @@ export function AgentChat({
           />
         ))}
       </div>
-      <Composer
-        label={`Private message to ${agent.name}`}
-        placeholder={
-          working ? `${agent.name} is working on its turn…` : `Message only ${agent.name}…`
-        }
-        onSend={working ? undefined : onSay}
-        onStop={working ? onStop : undefined}
-      />
+      {closed !== undefined ? (
+        <p className="flex h-[65px] shrink-0 items-center border-t px-4 text-sm text-muted-foreground">
+          {closed}
+        </p>
+      ) : (
+        <Composer
+          label={`Private message to ${agent.name}`}
+          placeholder={
+            working ? `${agent.name} is working on its turn…` : `Message only ${agent.name}…`
+          }
+          onSend={working ? undefined : onSay}
+          onStop={working ? onStop : undefined}
+        />
+      )}
     </div>
   )
 }

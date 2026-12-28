@@ -94,25 +94,28 @@ export async function launch(
   return app
 }
 
-/**
- * Chooses the secretary of the session in the form: its CLI by product name,
- * then each field given. Every session has a secretary.
- */
-export async function chooseSecretary(
-  page: Page,
-  cli: string,
-  fields: [field: string, option: string][] = []
-): Promise<void> {
-  const section = page.getByRole('region', { name: 'Secretary' })
-  for (const [field, option] of [['CLI of the secretary', cli], ...fields]) {
-    await section.getByRole('combobox', { name: field }).click()
-    await page.getByRole('option', { name: option, exact: true }).click()
-  }
-}
-
 /** The fields the fake agy leaves for the user to choose. */
-export const FAKE_AGY_FIELDS: [string, string][] = [
+const FAKE_AGY_FIELDS: [string, string][] = [
   ['Model', 'Fake Model'],
   ['Effort', 'low'],
   ['Permission mode', 'accept-edits']
 ]
+
+/**
+ * Opens the form of a new session on the screen of a project and adds agents
+ * of the fake agy, every field chosen: "Antigravity 1", "Antigravity 2"…
+ * The session is not started: the test may set more before it does.
+ */
+export async function addFakeAgents(page: Page, count = 2): Promise<void> {
+  await page.getByRole('button', { name: 'Free' }).click()
+  const add = page.getByRole('button', { name: 'Add Agent for Antigravity' })
+  for (let index = 0; index < count; index++) await add.click()
+  const team = page.getByRole('list', { name: 'Agents of the session' })
+  for (let index = 0; index < count; index++) {
+    const row = team.getByRole('listitem').nth(index)
+    for (const [field, option] of FAKE_AGY_FIELDS) {
+      await row.getByRole('combobox', { name: field }).click()
+      await page.getByRole('option', { name: option, exact: true }).click()
+    }
+  }
+}

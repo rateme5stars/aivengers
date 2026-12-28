@@ -3,8 +3,9 @@ import type { Located } from '../agents/agents'
 import { asList, asObject, asText } from '../agents/catalog/collect'
 import { JsonLines, type Rpc } from '../agents/json-lines'
 import type { Fence } from '../fence/rules'
-import type { AgentRoad } from './agent'
+import { NeedsNewStart, type AgentRoad } from './agent'
 import { openAcp, type AcpCli, type AcpWays } from './acp'
+import { grokUsage } from './usage'
 
 // Grok Build is reached through the Agent Client Protocol, `grok agent
 // stdio`. Its permission mode is a flag of the command, given before
@@ -25,9 +26,10 @@ function conversationOption(
 
 const GROK: AcpCli = {
   title: 'Grok',
+  readUsage: grokUsage,
   async applySetting({ rpc, id, opened }, change, before) {
     if (before !== undefined && change.mode !== before.mode) {
-      throw new Error('Grok takes another mode only in a new session.')
+      throw new NeedsNewStart('Grok takes another mode only in a new session.')
     }
     const model = asText(asObject(opened.models).currentModelId) ?? ''
     if (change.model !== '' && change.model !== (before?.model ?? model)) {

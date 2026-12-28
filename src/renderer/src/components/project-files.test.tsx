@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClosedPath, FenceState, FolderEntry } from '@shared/api'
@@ -34,6 +34,21 @@ beforeEach(() => {
 })
 
 describe('ProjectFiles', () => {
+  it('opens the project folder in the file manager of the system, and tells when it cannot', async () => {
+    const user = userEvent.setup()
+    const showProjectFolder = vi.fn(async () => undefined)
+    window.api = { ...window.api, showProjectFolder } as unknown as Window['api']
+    const onError = vi.fn()
+    render(<ProjectFiles dir="/work/site" onError={onError} />)
+
+    await user.click(await screen.findByRole('button', { name: 'Show in Finder' }))
+    expect(showProjectFolder).toHaveBeenCalledWith('/work/site')
+
+    showProjectFolder.mockRejectedValueOnce(new Error('The folder is gone.'))
+    await user.click(screen.getByRole('button', { name: 'Show in Finder' }))
+    await waitFor(() => expect(onError).toHaveBeenCalledWith('The folder is gone.'))
+  })
+
   it('shows the entries of the project folder', async () => {
     render(<ProjectFiles dir="/work/site" />)
 

@@ -1,148 +1,76 @@
-import { describe, expect, it } from 'vitest'
-import { READ_WHITEBOARD_TOOL, Whiteboard, whiteboardTool } from './whiteboard'
+import { describe, expect, it, vi } from 'vitest'
+import { Whiteboard, whiteboardTool } from './whiteboard'
 
 describe('Whiteboard', () => {
-  it('holds the goal, and says that nothing is answered yet', () => {
-    const board = new Whiteboard('A shop that sells tea.')
+  it('says that nobody has written a note yet', () => {
+    expect(new Whiteboard().readAsText()).toBe(
+      ['# Whiteboard', '', '## Notes', '', 'Nobody has written a note yet.'].join('\n')
+    )
+  })
 
-    expect(board.readGoal()).toBe('A shop that sells tea.')
+  it('keeps the notes of the user and of the agents, each with a number of its own', () => {
+    const onChange = vi.fn()
+    const board = new Whiteboard(onChange)
+
+    expect(board.writeNote('You', ' Use pnpm. ')).toEqual({
+      number: 1,
+      by: 'You',
+      text: 'Use pnpm.'
+    })
+    board.writeNote('Builder', 'I own src/api.')
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(board.readNotes()).toEqual([
+      { number: 1, by: 'You', text: 'Use pnpm.' },
+      { number: 2, by: 'Builder', text: 'I own src/api.' }
+    ])
     expect(board.readAsText()).toBe(
       [
         '# Whiteboard',
         '',
-        '## Goal',
+        '## Notes',
         '',
-        'A shop that sells tea.',
+        'N1. By You: Use pnpm.',
         '',
-        '## Questions and answers',
-        '',
-        'The user has answered no question yet.'
+        'N2. By Builder: I own src/api.'
       ].join('\n')
     )
+
+    // A number is never used twice.
+    board.removeNote(2)
+    expect(onChange).toHaveBeenCalledTimes(3)
+    expect(board.writeNote('Checker', 'Tests pass.').number).toBe(2)
+    board.removeNote(1)
+    expect(board.writeNote('You', 'Ship it.').number).toBe(3)
   })
 
-  it('keeps each round of answers word for word, with who asked', () => {
-    const board = new Whiteboard('A shop that sells tea.')
+  it('refuses a note that is empty or too long, and a note that is not there', () => {
+    const onChange = vi.fn()
+    const board = new Whiteboard(onChange)
 
-    expect(
-      board.writeAnsweredQuestions([
-        { question: 'Who buys the tea?', askedBy: ['Planner', 'Critic'], answer: ' Tea lovers. ' },
-        { question: 'Is it sold abroad?', askedBy: ['Critic'], answer: '' }
-      ])
-    ).toBe(1)
-    expect(
-      board.writeAnsweredQuestions([
-        { question: 'In which currency?', askedBy: ['Planner'], answer: 'Dong.' }
-      ])
-    ).toBe(2)
-
-    expect(board.readAsText().split('## Questions and answers\n')[1]).toBe(
-      [
-        '',
-        '### Round 1',
-        '',
-        'Q1. Who buys the tea?',
-        'Asked by: Planner, Critic',
-        'Answer: Tea lovers.',
-        '',
-        'Q2. Is it sold abroad?',
-        'Asked by: Critic',
-        'Answer: (the user gave no answer)',
-        '',
-        '### Round 2',
-        '',
-        'Q1. In which currency?',
-        'Asked by: Planner',
-        'Answer: Dong.'
-      ].join('\n')
-    )
-    expect(board.readAnsweredRounds()).toHaveLength(2)
-    // The window gets the same, as data.
-    expect(board.readAsView()).toMatchObject({
-      goal: 'A shop that sells tea.',
-      rounds: [[{ answer: ' Tea lovers. ' }, { answer: '' }], [{ question: 'In which currency?' }]]
-    })
+    expect(() => board.writeNote('You', '  ')).toThrow('The note is empty')
+    expect(() => board.writeNote('You', 'x'.repeat(2001))).toThrow('2000 characters at most')
+    expect(() => board.removeNote(4)).toThrow('This note is not on the whiteboard.')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(board.readNotes()).toEqual([])
   })
 
-  it('starts with the rounds kept before, and says when it changed', () => {
-    const kept = [[{ question: 'Who buys the tea?', askedBy: ['Planner'], answer: 'Tea lovers.' }]]
-    let changes = 0
-    const board = new Whiteboard('A shop that sells tea.', kept, () => (changes += 1))
+  it('starts with the notes kept before, and takes no change from outside', () => {
+    const kept = [{ number: 4, by: 'You', text: 'Use pnpm.' }]
+    const board = new Whiteboard(undefined, kept)
 
-    expect(board.readAnsweredRounds()).toEqual(kept)
-    expect(changes).toBe(0)
-    expect(
-      board.writeAnsweredQuestions([
-        { question: 'In which currency?', askedBy: ['Planner'], answer: 'Dong.' }
-      ])
-    ).toBe(2)
-    expect(changes).toBe(1)
-    // What was given is left as it was.
-    expect(kept).toHaveLength(1)
+    kept[0].text = 'changed outside'
+    board.readNotes()[0].text = 'changed outside'
+
+    expect(board.readNotes()).toEqual([{ number: 4, by: 'You', text: 'Use pnpm.' }])
+    expect(board.writeNote('Builder', 'Done.').number).toBe(5)
   })
 
-  it('is read by an agent with a tool', () => {
-    const board = new Whiteboard('A shop that sells tea.')
+  it('is read by an agent with a tool', async () => {
+    const board = new Whiteboard()
+    board.writeNote('You', 'Use pnpm.')
     const tool = whiteboardTool(board)
 
-    expect(tool.name).toBe(READ_WHITEBOARD_TOOL)
-    expect(tool.call({})).toEqual({ text: board.readAsText() })
-  })
-})
-
-describe('Whiteboard: an answer the user changes', () => {
-  /** A whiteboard with one round: one answer of the user, one of the secretary. */
-  function answered(onChange: () => void = () => {}): Whiteboard {
-    const board = new Whiteboard('A shop that sells tea.', [], onChange)
-    board.writeAnsweredQuestions([
-      { question: 'Who buys the tea?', askedBy: ['Planner'], answer: 'Tea lovers.' },
-      {
-        question: 'Is it sold abroad?',
-        askedBy: ['Critic'],
-        answer: 'No.',
-        decidedBySecretary: true
-      }
-    ])
-    return board
-  }
-
-  it('keeps what the answer was, marks the change, and says that it changed', () => {
-    let changes = 0
-    const board = answered(() => (changes += 1))
-    changes = 0
-
-    const changed = board.changeAnswer(0, 1, ' Yes, to Japan. ')
-
-    expect(changed).toEqual({
-      question: 'Is it sold abroad?',
-      askedBy: ['Critic'],
-      answer: 'Yes, to Japan.',
-      before: 'No.',
-      changedByUser: true
-    })
-    expect(changes).toBe(1)
-    expect(board.readAnsweredRounds()[0][1]).toEqual(changed)
-    const text = board.readAsText()
-    expect(text).toContain('Answer (changed by the user): Yes, to Japan.\nBefore: No.')
-    // It is the user's own answer now.
-    expect(text).not.toContain('decided by the secretary')
-    expect(text).toContain('Answer: Tea lovers.')
-  })
-
-  it('keeps only the answer just before, when one is changed twice', () => {
-    const board = answered()
-    board.changeAnswer(0, 0, 'Shops.')
-
-    expect(board.changeAnswer(0, 0, 'Shops and cafés.').before).toBe('Shops.')
-  })
-
-  it('changes nothing for a question that is not there, an empty answer, or the same one', () => {
-    const board = answered()
-
-    expect(() => board.changeAnswer(1, 0, 'X.')).toThrow('This question is not on the whiteboard.')
-    expect(() => board.changeAnswer(0, 5, 'X.')).toThrow('This question is not on the whiteboard.')
-    expect(() => board.changeAnswer(0, 0, '  ')).toThrow('The answer is empty')
-    expect(() => board.changeAnswer(0, 0, ' Tea lovers. ')).toThrow('the same as before')
-    expect(board.readAnsweredRounds()[0][0].changedByUser).toBeUndefined()
+    expect(tool.name).toBe('read_whiteboard')
+    expect(await tool.call({})).toEqual({ text: board.readAsText() })
   })
 })

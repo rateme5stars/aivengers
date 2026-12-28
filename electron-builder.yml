@@ -1,5 +1,5 @@
-appId: com.electron.app
-productName: aivengers
+appId: com.aivengers.app
+productName: AIvengers
 directories:
   buildResources: build
 files:
@@ -9,8 +9,12 @@ files:
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - '!{e2e,dist,.tmp,src.zip,playwright.config.ts,vitest.config.mts,components.json}'
+  # The app runs the user's own Claude Code, never the one the SDK brings.
+  - '!node_modules/@anthropic-ai/claude-agent-sdk-*/**'
 asarUnpack:
   - resources/**
+  - node_modules/node-pty/**
 win:
   executableName: aivengers
 nsis:
@@ -20,12 +24,17 @@ nsis:
   createDesktopShortcut: always
 mac:
   entitlementsInherit: build/entitlements.mac.plist
+  category: public.app-category.developer-tools
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
   extendInfo:
-    - NSCameraUsageDescription: Application requests access to the device's camera.
-    - NSMicrophoneUsageDescription: Application requests access to the device's microphone.
-    - NSDocumentsFolderUsageDescription: Application requests access to the user's Documents folder.
-    - NSDownloadsFolderUsageDescription: Application requests access to the user's Downloads folder.
-  notarize: false
+    - NSDocumentsFolderUsageDescription: AIvengers and the agents it runs work in the project folder you choose.
+    - NSDownloadsFolderUsageDescription: AIvengers and the agents it runs work in the project folder you choose.
+    - NSDesktopFolderUsageDescription: AIvengers and the agents it runs work in the project folder you choose.
+  # Notarized when APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER (or
+  # APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID) are in the
+  # environment and the app is signed with a Developer ID; skipped otherwise.
+  notarize: true
 dmg:
   artifactName: ${name}-${version}.${ext}
 linux:
@@ -38,6 +47,4 @@ linux:
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
-publish:
-  provider: generic
-  url: https://example.com/auto-updates
+publish: null

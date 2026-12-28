@@ -95,34 +95,49 @@ describe('copyUploads', () => {
 describe('agentFolders', () => {
   it('names the folder of each agent as it can type it, each name once', () => {
     expect(agentFolders(['Claude Code 1', 'Trợ lý Đức', 'claude code 1', 'Shared', '+++'])).toEqual(
+      // "shared" is the folder of the files of every agent: no agent takes it.
       ['claude-code-1', 'tro-ly-duc', 'claude-code-1-2', 'shared-2', 'agent']
     )
   })
 })
 
 describe('firstMessage', () => {
-  it('is the goal alone when the agent was given nothing more', () => {
-    expect(firstMessage('A tea shop.', {})).toBe('A tea shop.')
-    expect(firstMessage('A tea shop.', { shared: [], context: '  ', own: [] })).toBe('A tea shop.')
+  it('is the brief alone when the agent was given nothing more', () => {
+    expect(firstMessage('You are Critic.', {})).toBe('You are Critic.')
+    expect(firstMessage('You are Critic.', { context: '  ', own: [] })).toBe('You are Critic.')
   })
 
-  it('gives the goal, the files of every agent, then what is only for this agent', () => {
+  it('gives the brief, then what is only for this agent', () => {
     expect(
-      firstMessage('A tea shop.', {
-        shared: ['/d/uploads/shared/mockup.png', '/d/uploads/shared/a.pdf'],
+      firstMessage('You are Critic.', {
         context: '  Look at the prices first.  ',
         own: ['/d/uploads/critic/costs.xlsx']
       })
-    ).toBe(`A tea shop.
-
-Files the user gave every agent. Read them with your own tools; they may be pictures or documents:
-- /d/uploads/shared/mockup.png
-- /d/uploads/shared/a.pdf
+    ).toBe(`You are Critic.
 
 Only for you; the other agents do not see this:
 Look at the prices first.
 
 Files only you were given:
 - /d/uploads/critic/costs.xlsx`)
+  })
+
+  it('gives what is for every agent before what is only for this one', () => {
+    expect(
+      firstMessage('You are Critic.', {
+        sharedContext: '  We sell tea.  ',
+        shared: ['/d/uploads/shared/mockup.png'],
+        context: 'Look at the prices first.'
+      })
+    ).toBe(`You are Critic.
+
+From the user, for every agent of the session:
+We sell tea.
+
+Files the user gave every agent. Read them with your own tools; they may be pictures or documents:
+- /d/uploads/shared/mockup.png
+
+Only for you; the other agents do not see this:
+Look at the prices first.`)
   })
 })

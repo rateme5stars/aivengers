@@ -1,5 +1,3 @@
-import type { QnaState } from '../../shared/api'
-import type { ModeFence } from '../fence/rules'
 import type { TurnEnd } from '../session/live'
 import type { AgentTool } from '../tools/server'
 
@@ -17,12 +15,12 @@ export interface AgentBrief {
 
 /** What the user gave when the session starts. */
 export interface SessionBrief {
-  /** What the user wants, as typed: every agent gets it. */
-  goal: string
-  /** The files every agent was given, each by its whole path. */
-  sharedFiles?: string[]
   /** What each agent alone is given. */
   agents: AgentBrief[]
+  /** What every agent is told; absent when the user wrote nothing for all. */
+  sharedContext?: string
+  /** The files every agent was given, each by its whole path. */
+  sharedFiles?: string[]
 }
 
 /**
@@ -32,8 +30,8 @@ export interface SessionBrief {
  */
 export interface AgentExpectation {
   /** Whether the agent did what the message asks; asked when its turn ended. */
-  hasAgentAnswered(): boolean
-  /** What the agent is told, once, when its turn ended well and it did not. */
+  isMet(): boolean
+  /** What the agent is told each time its turn ended well and it did not, a few times at most. */
   reminder: string
 }
 
@@ -47,17 +45,13 @@ export interface AgentMessage {
 }
 
 /**
- * A way to work in a session, such as Greenfield Discuss: the rules of the game. A mode
- * decides what is said, to whom and when; it sends nothing itself. The
- * orchestrator asks it at each moment below and sends what it answers.
+ * A way to work in a session: the rules of the game. A mode decides what is
+ * said, to whom and when; it sends nothing itself. The orchestrator asks it
+ * at each moment below and sends what it answers, and sends what the mode
+ * hands it between those moments.
  */
 export interface Mode {
-  /** What the mode chooses of the fence the CLIs run in. */
-  readonly fence: ModeFence
-  /**
-   * The tools one agent has beside the rules of the fence, by the name of the
-   * agent: a mode gives a role its own tools this way.
-   */
+  /** The tools one agent has beside the rules of the fence, by the name of the agent. */
   toolsFor(agent: string): AgentTool[]
   /** The messages that start the session. */
   messagesAtStart(brief: SessionBrief): AgentMessage[]
@@ -65,50 +59,19 @@ export interface Mode {
    * The messages to send when one agent ended its turn: it is done, it
    * failed, or it was stopped. `reply` is all it wrote in that turn. A turn
    * that ended well without what its message expected is not told here at
-   * once: the agent is reminded first, and the turn told is that of the reminder.
+   * once: the agent is reminded first, and the turn told is that of the last reminder.
    */
   messagesAfterAgentTurn(agent: string, end: TurnEnd, reply: string): AgentMessage[]
   /**
-   * The messages to send when no agent that discusses is in a turn any more.
-   * `lastReplies` is all each of them wrote in its last turn, by the name of
-   * the agent. An agent with a role of its own, such as the secretary, is not
-   * among them, and the end of its turn does not bring this moment.
-   */
-  messagesAfterEveryAgentTurn(lastReplies: ReadonlyMap<string, string>): AgentMessage[]
-  /**
    * Calls `listener` each time something the window shows of the mode
-   * changed, such as when an agent handed its questions in with a tool. The
+   * changed, such as when an agent handed something in with a tool. The
    * orchestrator listens: every event of the session goes through it.
    */
   listenToChanges(listener: () => void): void
-  /** Where the questions of the agents are, for the window to show. */
-  qnaState(): QnaState
   /**
-   * The messages to send when the user asked for the questions handed in so
-   * far to be gathered into one list. Throws when there is none to gather.
+   * Calls `listener` with messages that come at no moment above, such as
+   * when an agent asks another one with a tool. The orchestrator listens and
+   * sends them; one that cannot go is told as a turn that failed.
    */
-  messagesAfterMergeRequest(): AgentMessage[]
-  /**
-   * The messages to send when the user left questions of the list that waits
-   * to the secretary, by their place in the list, from 0, with what the user
-   * wrote so far for the list. Throws when that cannot be done now.
-   */
-  messagesAfterDecideRequest(questions: number[], answers: string[]): AgentMessage[]
-  /**
-   * Keeps what the user wrote so far for the questions that wait, without
-   * sending it. Nothing is kept when no question waits.
-   */
-  keepDraftAnswers(answers: string[]): void
-  /**
-   * The messages to send when the user answered the questions that wait: one
-   * answer for each, in their order. Throws when no question waits, the
-   * answers do not match, or one is empty.
-   */
-  messagesAfterUserAnswers(answers: string[]): AgentMessage[]
-  /**
-   * The messages to send when the user changed an answer that is on the
-   * whiteboard: `round` and `question` are its places, from 0. Throws when it
-   * cannot be changed.
-   */
-  messagesAfterAnswerChange(round: number, question: number, answer: string): AgentMessage[]
+  listenToMessages(listener: (messages: AgentMessage[]) => void): void
 }

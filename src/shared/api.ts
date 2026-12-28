@@ -96,8 +96,8 @@ export interface AgentCatalog {
   problems: Partial<Record<CatalogPart, string>>
 }
 
-/** The fewest agents a session runs with: the agents work together, so one is not enough. */
-export const MIN_AGENTS = 2
+/** The fewest agents a session runs with: one alone works as its CLI does in a terminal. */
+export const MIN_AGENTS = 1
 
 /**
  * One agent of a session, as the user set it up. Several agents may run on
@@ -111,85 +111,69 @@ export interface AgentSetting {
   model: string
   effort: string
   mode: string
-  /** What only this agent is told with the goal. */
+  /** What only this agent is told when the session starts. */
   context?: string
   /**
-   * The files only this agent gets with the goal: where they are on this
+   * The files only this agent gets when the session starts: where they are on this
    * computer in a start request, their names in the session's own copy after.
    */
   files?: string[]
 }
 
-/** The name of the secretary in every session that has one; no agent takes it. */
-export const SECRETARY_NAME = 'Secretary'
+/** One agent of a session, with the product name of its CLI. */
+export type SessionAgent = AgentSetting & { title: string }
 
 /**
- * The secretary of a session, as the user set it up: the CLI it runs on and
- * what was chosen for it. It is no member of the discussion: it carries what
- * the agents ask up to the user.
+ * Where an agent stands in a session. `present`: it takes messages.
+ * `joining`: it takes the place of another agent and is not in before its
+ * first turn is done. `break`: the user put it on a break; it comes back
+ * with the next message the user sends it by name. `away`: its last turn
+ * failed; it comes back with its next turn that does not fail. `left`: it
+ * is out for good, and its name is never used again in the session.
  */
-export type SecretarySetting = Pick<AgentSetting, 'brand' | 'model' | 'effort' | 'mode'>
+export type Presence = 'present' | 'joining' | 'break' | 'away' | 'left'
+
+/** An agent of a session as the room knows it now. */
+export interface RoomAgent extends SessionAgent {
+  presence: Presence
+  /** The agent its work was handed over to, while it is away. */
+  handedTo?: string
+}
 
 /** What can change of an agent while the session runs. */
 export type AgentChange = Pick<AgentSetting, 'model' | 'effort' | 'mode'>
 
-/**
- * How a session works. Greenfield: the project starts from an empty folder,
- * and the agents write its plan from the idea of the user.
- */
-export type SessionMode = 'greenfield'
-
 /** What the form sends when the user presses Start session. */
 export interface StartRequest {
   project: Project
-  mode: SessionMode
-  /** What the user wants, as typed. */
-  goal: string
-  /** The files every agent gets with the goal, where they are on this computer. */
-  files?: string[]
   /** The agents, with what the user chose for each. */
   agents: AgentSetting[]
-  /** The secretary: every session has one. */
-  secretary: SecretarySetting
-  /** The limits on the questions of the agents, when the user set some. */
-  limits?: QuestionLimits
+  /** What every agent is told when the session starts. */
+  context?: string
+  /** The files every agent gets when the session starts, where they are on this computer. */
+  files?: string[]
 }
 
 /**
- * The limits the user sets on the questions of the agents. Each is a whole
- * number from 1; one left out is no limit. The agents are told them, and
- * the app holds them to both.
- */
-export interface QuestionLimits {
-  /** The most questions an agent asks in one round. */
-  maxQuestions?: number
-  /** The number of rounds of questions: after the last, the agents ask nothing more. */
-  maxRounds?: number
-}
-
-/**
- * A session: each agent gets the goal, as the user wrote it, when it starts.
- * It is kept when it closes, and goes only when the user deletes it.
+ * A session: the agents know of each other and do what the user tells them
+ * in its room. It is kept when it closes, and goes only when the user deletes it.
  */
 export interface Session {
   id: string
   project: Project
-  /** How it works; a session kept before the app had modes has none. */
-  mode?: SessionMode
-  goal: string
-  /** The files every agent got with the goal: their names in the session's own copy. */
-  files?: string[]
-  /** The name the user gave it; without one, the first line of its goal names it. */
+  /** How it works: the app has one way for now. A kept session of another way is not shown. */
+  mode: 'free'
+  /** The name the user gave it. */
   title?: string
-  /** Each with the product name of its CLI. */
-  agents: (AgentSetting & { title: string })[]
   /**
-   * The secretary, named SECRETARY_NAME, and not among `agents`. Absent only
-   * in a session kept before every session had one.
+   * Every agent that is or was in it, in the order they came, each with the
+   * product name of its CLI. An agent that left stays in the list.
    */
-  secretary?: AgentSetting & { title: string }
-  /** The limits on the questions of the agents, when the user set some. */
-  limits?: QuestionLimits
+  agents: SessionAgent[]
+  /** What every agent was told when it started. */
+  context?: string
+  /** The files every agent got when it started: their names in the session's own copy. */
+  files?: string[]
   /** When it started, as an ISO time. */
   startedAt: string
 }
@@ -197,9 +181,8 @@ export interface Session {
 /** A kept session, as the list of a project shows it. */
 export interface SessionInfo {
   id: string
-  /** Its name: the one the user gave it, or the first line of its goal. */
+  /** Its name: the one the user gave it, or the one every session starts with. */
   title: string
-  goal: string
   /** Each with the product name of its CLI. */
   agents: { brand: string; name: string; title: string }[]
   startedAt: string
@@ -209,6 +192,23 @@ export interface SessionInfo {
 
 /** The session, or every reason it could not start, in words for the user. */
 export type StartResult = { session: Session } | { problems: string[] }
+
+/**
+ * The tokens of one turn, as the CLI of the agent counted them. The four
+ * counts do not overlap: their sum is all the turn used.
+ */
+export interface TurnUsage {
+  /** Tokens the model read that came from no cache. */
+  input: number
+  /** Tokens the model wrote, with those of its reasoning. */
+  output: number
+  /** Tokens the model read from a cache. */
+  cacheRead: number
+  /** Tokens written to a cache. */
+  cacheWrite: number
+  /** What the CLI says the turn cost, in US dollars, when it says. */
+  costUsd?: number
+}
 
 /** One thing an agent was given or did, in the order it came. */
 export type Activity =
@@ -224,8 +224,12 @@ export type Activity =
   | { kind: 'refused'; tool: string; detail: string }
   /** What went wrong. */
   | { kind: 'error'; text: string }
-  /** The end of a turn: the agent waits for the next message. */
-  | { kind: 'turn_end' }
+  /**
+   * The end of a turn: the agent waits for the next message. `ms` is how
+   * long the turn ran, from the message to its end; `usage` the tokens its
+   * CLI counted for it, when it counted. Absent in a session kept before.
+   */
+  | { kind: 'turn_end'; ms?: number; usage?: TurnUsage }
 
 /** What an agent's CLI asks the user's permission for, while its turn waits. */
 export interface PermissionAsk {
@@ -243,8 +247,11 @@ export interface PermissionRequest extends PermissionAsk {
   id: string
 }
 
-/** Whether an agent waits for a message or works on one. */
-export type AgentStatus = 'waiting' | 'working'
+/**
+ * Whether an agent waits for a message or works on one. `failed` is waiting
+ * too, after a turn that failed: the agent takes its next message as any other.
+ */
+export type AgentStatus = 'waiting' | 'working' | 'failed'
 
 /** One agent of the running session, as the window shows it. */
 export interface AgentView {
@@ -270,96 +277,55 @@ export interface SessionSnapshot {
   agents: Record<string, AgentView>
 }
 
-/** One question the agents ask the user, after those that ask the same were merged. */
-export interface QuestionForUser {
+/** A note on the whiteboard: the user or an agent wrote it for everyone to read. */
+export interface Note {
+  /** Its number on the whiteboard, from 1: a note that is removed leaves its number unused. */
+  number: number
+  /** Who wrote it: the name of an agent, or USER_NAME. */
+  by: string
   text: string
-  /** Answers the secretary suggests: the user picks one with a click, or writes another. */
-  suggestedAnswers?: string[]
-  /** The agents that asked it, by name, in the order of the session. */
-  askedBy: string[]
 }
 
-/** What the secretary decided for one question, in the user's place. */
-export interface SecretaryDecision {
-  /** The answer it decided. */
-  answer: string
-  /** Why, in a sentence: for the user who reviews it. It does not go on the whiteboard. */
-  reason: string
+/** What the user is called where the user and the agents are named side by side. */
+export const USER_NAME = 'You'
+
+/** One thing said in the room of a session. */
+export type RoomEntry =
+  /** What the user told agents, with the names of those that got it; `everyone` when all in the session did. */
+  | { kind: 'user'; to: string[]; text: string; time: string; everyone?: boolean }
+  /** All an agent wrote in a turn that ended. */
+  | { kind: 'agent'; by: string; text: string; time: string }
+  /** What one agent asked another while it worked; the answer is what the other wrote next. */
+  | { kind: 'question'; by: string; to: string; text: string; time: string }
+  /** A turn of an agent that failed, with why. */
+  | { kind: 'failed'; by: string; text: string; time: string }
+  /** What happened to the agents of the session: one came, left, rests, took work over. */
+  | { kind: 'event'; text: string; time: string; failed?: boolean }
+
+/** The room of a session: what was said in it, and what waits for the user. */
+export interface RoomState {
+  entries: RoomEntry[]
+  /** The notes on the whiteboard, the oldest first. */
+  notes: Note[]
+  /** Every agent that is or was in the session, with where it stands now. */
+  agents: RoomAgent[]
 }
 
-/** The questions that wait for the user to answer, as one list. */
-export interface QuestionsList {
-  questions: QuestionForUser[]
-  /** Why nobody merged them, when the secretary could not. */
-  problem?: string
-  /**
-   * What the user wrote so far and did not send, one for each question: kept,
-   * so that it is there when the session opens again. Absent when nothing was written.
-   */
-  draftAnswers?: string[]
-  /**
-   * What the secretary decided in the user's place, by the place of the
-   * question in the list, from 0. The user can still change it before sending.
-   */
-  decisions?: Record<number, SecretaryDecision>
-  /** The questions the secretary decides now, by their place in the list, from 0. */
-  deciding?: number[]
-  /** Why the secretary decided nothing, when it could not. */
-  decideProblem?: string
+/** A terminal of a session: a shell of the user in the project folder. */
+export interface TerminalInfo {
+  id: string
+  /** What the window calls it: "Terminal 1". */
+  title: string
 }
 
-/**
- * What an agent handed in for a round of questions, with a tool of the app:
- * its questions, or that it has none. An agent that handed in nothing has no
- * signal: it works still, it failed, or it did not do what it was told.
- */
-export type AgentSignal = { kind: 'asked'; questions: string[] } | { kind: 'none' }
+/** What a terminal tells the window: what its shell wrote, or that the shell ended by itself. */
+export type TerminalEvent = { kind: 'data'; text: string } | { kind: 'exit' }
 
-/** Where the questions of the agents are, in the round that runs. */
-export interface QnaState {
-  /** The number of the round, from 1. */
-  round: number
-  /** What each agent handed in for this round, by its name; an agent without a signal is not there. */
-  signals: Record<string, AgentSignal>
-  /** The agents that read the whiteboard in this round, by name. */
-  readBy: string[]
-  /** Whether the secretary merges the questions now. */
-  merging: boolean
-  /**
-   * Why the questions are over, when they are. "rounds": the user answered
-   * the last round the session allows, the agents ask nothing more, and
-   * `round` is a round that never runs. "no-questions": every agent said it
-   * has none left in this round; one that asks after all opens them again.
-   */
-  closed?: 'rounds' | 'no-questions'
-  /** The questions that wait for the user, once the user had them gathered. */
-  list?: QuestionsList
-}
+/** The channel on which the main process says what a terminal of a session wrote. */
+export const TERMINAL_CHANNEL = 'session:terminal'
 
-/** One question the user answered, as it is written on the whiteboard. */
-export interface AnsweredQuestion {
-  question: string
-  /** The agents that asked it, by name. */
-  askedBy: string[]
-  /** What the user answered, word for word. Empty only in a session kept before every question had to be answered. */
-  answer: string
-  /** Set when the answer is the secretary's, which the user asked to decide and sent as it was. */
-  decidedBySecretary?: true
-  /** Set when the user changed the answer after it was sent; `before` is what it was until then. */
-  changedByUser?: true
-  before?: string
-}
-
-/** What is on the whiteboard of a session, as the window shows it. */
-export interface WhiteboardView {
-  /** What the user wants, as typed when the session started. */
-  goal: string
-  /** The questions the user answered, round by round, the first round first. */
-  rounds: AnsweredQuestion[][]
-}
-
-/** The channel on which the main process says where the questions of the agents are. */
-export const QNA_CHANNEL = 'session:qna'
+/** The channel on which the main process says what changed in the room of a session. */
+export const ROOM_CHANNEL = 'session:room'
 
 /** The channel on which the main process sends each new snapshot of the session. */
 export const SNAPSHOT_CHANNEL = 'session:snapshot'
@@ -368,11 +334,12 @@ export const SNAPSHOT_CHANNEL = 'session:snapshot'
 export interface ApiEvents {
   /** Calls `listener` with each new snapshot of every running session; returns how to stop. */
   onSnapshot(listener: (snapshot: SessionSnapshot) => void): () => void
-  /**
-   * Calls `listener` when the questions of the agents change in a session: an
-   * agent handed some in, the secretary merges, a list waits. Returns how to stop.
-   */
-  onQna(listener: (session: string, state: QnaState) => void): () => void
+  /** Calls `listener` when the room of a session changes. Returns how to stop. */
+  onRoom(listener: (session: string, state: RoomState) => void): () => void
+  /** Calls `listener` with what a terminal of a session wrote, or that it ended. Returns how to stop. */
+  onTerminal(
+    listener: (session: string, terminal: string, event: TerminalEvent) => void
+  ): () => void
 }
 
 /** What the bridge answers itself, without asking the main process. */
@@ -396,19 +363,10 @@ export interface Api {
    * Its folder is not touched. Returns the list left.
    */
   removeProject(path: string): Promise<Project[]>
-  /**
-   * What the folder of an open project holds, by name, hidden ones too:
-   * nothing when a greenfield session can start in it.
-   */
-  projectContents(project: string): Promise<string[]>
-  /**
-   * Empties the folder of an open project: all it holds goes to the Trash of
-   * the system, from where the user can take it back. Refused while a session
-   * of the project runs, and for a folder that holds more than one project.
-   */
-  emptyProject(project: string): Promise<void>
   /** The entries of a folder of an open project; the empty path is the project folder. */
   listFolder(project: string, path: string): Promise<FolderEntry[]>
+  /** Opens the folder of an open project in the file manager of the system: Finder, Explorer… */
+  showProjectFolder(project: string): Promise<void>
   /** The paths of a project that the agents cannot reach. */
   closedPaths(project: string): Promise<ClosedPath[]>
   /**
@@ -430,11 +388,35 @@ export interface Api {
    */
   startSession(request: StartRequest): Promise<StartResult>
   /**
-   * Sends a message to one agent of a running session, by the session's id and
-   * the agent's name: it answers in a turn of its own. Returns once the
-   * message is on its way; the snapshots show the turn.
+   * Adds an agent to a running session: it is told of the session, and the
+   * others of it. Returns every reason it cannot be added; none when it was.
    */
-  sendUserMessage(session: string, agent: string, text: string): Promise<void>
+  addAgent(session: string, agent: AgentSetting): Promise<string[]>
+  /**
+   * Takes an agent out of a running session for good: its conversation in its
+   * CLI is deleted. With `handOverTo`, that agent goes on with its work: the
+   * agent that leaves writes the handover first, when its CLI can.
+   */
+  removeAgent(session: string, agent: string, handOverTo?: string): Promise<void>
+  /**
+   * Puts a new agent in the place of one of a running session, with its work
+   * when `handOver`. The old one leaves once the new one is in; it stays when
+   * the new one could not start. Returns every reason the swap cannot start.
+   */
+  swapAgent(
+    session: string,
+    agent: string,
+    next: AgentSetting,
+    handOver: boolean
+  ): Promise<string[]>
+  /**
+   * Puts an agent on a break: its CLI stops and keeps its conversation. It
+   * gets no message until the user sends it one by name, and is then told
+   * what it missed.
+   */
+  startAgentBreak(session: string, agent: string): Promise<void>
+  /** Hands the work of an agent whose turn failed over to another agent of the session. */
+  handOverWork(session: string, from: string, to: string): Promise<void>
   /** Stops the turn an agent of a running session is in. */
   stopAgent(session: string, agent: string): Promise<void>
   /** Changes the model, effort or mode of an agent; its next turn runs with them. */
@@ -443,41 +425,36 @@ export interface Api {
   answerPermission(session: string, agent: string, id: string, allow: boolean): Promise<void>
   /** A running session as it is now; null when it does not run. */
   sessionSnapshot(session: string): Promise<SessionSnapshot | null>
-  /** What is on the whiteboard of a running session; null when it does not run. */
-  sessionWhiteboard(session: string): Promise<WhiteboardView | null>
-  /** Where the questions of the agents are in a running session; null when it does not run. */
-  sessionQna(session: string): Promise<QnaState | null>
+  /** The room of a running session; null when it does not run. */
+  sessionRoom(session: string): Promise<RoomState | null>
   /**
-   * Gathers the questions the agents handed in so far into one list for the
-   * user: the secretary merges them, when the session has one. Agents that
-   * handed in nothing are left out. A list that waited is replaced.
+   * Tells agents of a session something, by their names: each answers
+   * in a turn of its own, and is told who else got it. Refused when one of
+   * them is in a turn.
    */
-  mergeQuestions(session: string): Promise<void>
+  sendRoomMessage(session: string, agents: string[], text: string): Promise<void>
   /**
-   * Leaves questions of the list that waits to the secretary, by their place
-   * in the list, from 0: it decides them in one turn, and each decision shows
-   * as the answer of its question, for the user to change or send. `answers`
-   * is what the user wrote so far for the list: the secretary decides in
-   * agreement with it.
+   * Opens one more terminal of a running session: a shell of the user in the
+   * project folder, of the size the window shows. No fence holds it.
    */
-  decideQuestions(session: string, questions: number[], answers: string[]): Promise<void>
+  openTerminal(session: string, cols: number, rows: number): Promise<TerminalInfo>
+  /** The terminals of a running session that are open, the oldest first. */
+  listTerminals(session: string): Promise<TerminalInfo[]>
+  /** The end of what a terminal wrote so far, for a window that shows it later. */
+  readTerminalOutput(session: string, terminal: string): Promise<string>
+  /** Sends what the user typed to a terminal. */
+  writeToTerminal(session: string, terminal: string, text: string): Promise<void>
+  /** Tells a terminal how many columns and rows the window shows. */
+  resizeTerminal(session: string, terminal: string, cols: number, rows: number): Promise<void>
+  /** Closes a terminal: its shell ends. */
+  closeTerminal(session: string, terminal: string): Promise<void>
   /**
-   * Keeps what the user wrote so far for the questions that wait, without
-   * sending it: it is there when the session opens again.
+   * Writes a note of the user on the whiteboard of a session. Every
+   * agent is sent the note: at once, or when its turn is over.
    */
-  keepDraftAnswers(session: string, answers: string[]): Promise<void>
-  /**
-   * Answers the questions that wait, one answer for each, in their order;
-   * none may be empty. The answers go on the whiteboard, and every agent is
-   * told to read them.
-   */
-  answerQuestions(session: string, answers: string[]): Promise<void>
-  /**
-   * Changes an answer that is on the whiteboard: `round` and `question` are
-   * its places, from 0. The whiteboard keeps what the answer was, and every
-   * agent is told to read it again. Refused while an agent is in a turn.
-   */
-  changeAnswer(session: string, round: number, question: number, answer: string): Promise<void>
+  writeNote(session: string, text: string): Promise<void>
+  /** Removes a note from the whiteboard of a session, by its number; every agent is told as for a new note. */
+  removeNote(session: string, note: number): Promise<void>
   /** Ends a running session: the CLI of every agent stops. The session is kept. */
   closeSession(session: string): Promise<void>
   /** The kept sessions of a project, the most recent first. */
@@ -487,7 +464,7 @@ export interface Api {
    * session of the same project that runs ends first.
    */
   openSession(id: string): Promise<Session>
-  /** Names a kept session; an empty name goes back to the first line of its goal. */
+  /** Names a kept session; an empty name goes back to the one it started with. */
   renameSession(id: string, title: string): Promise<SessionInfo>
   /**
    * Deletes a kept session, and the conversation each of its agents has in
@@ -504,9 +481,8 @@ const METHODS: Record<keyof Api, true> = {
   reopenProject: true,
   renameProject: true,
   removeProject: true,
-  projectContents: true,
-  emptyProject: true,
   listFolder: true,
+  showProjectFolder: true,
   closedPaths: true,
   setClosedPaths: true,
   fenceState: true,
@@ -514,18 +490,25 @@ const METHODS: Record<keyof Api, true> = {
   readCatalog: true,
   pickFiles: true,
   startSession: true,
-  sendUserMessage: true,
+  addAgent: true,
+  removeAgent: true,
+  swapAgent: true,
+  startAgentBreak: true,
+  handOverWork: true,
   stopAgent: true,
   configureAgent: true,
   answerPermission: true,
   sessionSnapshot: true,
-  sessionWhiteboard: true,
-  sessionQna: true,
-  mergeQuestions: true,
-  decideQuestions: true,
-  keepDraftAnswers: true,
-  answerQuestions: true,
-  changeAnswer: true,
+  sessionRoom: true,
+  sendRoomMessage: true,
+  openTerminal: true,
+  listTerminals: true,
+  readTerminalOutput: true,
+  writeToTerminal: true,
+  resizeTerminal: true,
+  closeTerminal: true,
+  writeNote: true,
+  removeNote: true,
   closeSession: true,
   listSessions: true,
   openSession: true,

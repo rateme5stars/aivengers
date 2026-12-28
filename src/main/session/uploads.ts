@@ -1,8 +1,8 @@
 import { copyFile, mkdir, stat } from 'fs/promises'
 import { basename, extname, join } from 'path'
 
-// Files the user gives the agents with the goal: a mock-up, a spec, a data
-// sample. At the start the app copies them into the folder of the session,
+// Files the user gives the agents when the session starts, every agent or one
+// alone: a mock-up, a spec, a data sample. At the start the app copies them into the folder of the session,
 // out of the project, and the fence of each agent opens that folder to read.
 // The agents read them with their own tools, so a picture or a PDF is read by
 // a CLI the way that CLI reads any file. They go with the session.
@@ -12,7 +12,7 @@ export const SHARED = 'shared'
 
 /** The largest file the app takes. */
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-/** The most files a session takes for one scope. */
+/** The most files given at once: to every agent, or to one alone. */
 export const MAX_UPLOADS = 30
 
 /** What the user can read of a size limit. */
@@ -88,8 +88,10 @@ export function agentFolders(names: string[]): string[] {
   })
 }
 
-/** What one agent gets with the goal: each part only when there is one. */
+/** What one agent gets with its first message: each part only when there is one. */
 export interface Given {
+  /** What every agent is told. */
+  sharedContext?: string
   /** The files every agent was given, each by its whole path. */
   shared?: string[]
   /** What only this agent is told. */
@@ -100,9 +102,18 @@ export interface Given {
 
 const bulletList = (files: string[]): string => files.map((file) => `- ${file}`).join('\n')
 
-/** The first message of an agent: the goal, and what the user gave it with the goal. */
-export function firstMessage(goal: string, { shared = [], context = '', own = [] }: Given): string {
-  const parts = [goal]
+/**
+ * The first message of an agent: the brief, what the user gave every agent
+ * with it, then what this agent alone was given.
+ */
+export function firstMessage(
+  brief: string,
+  { sharedContext = '', shared = [], context = '', own = [] }: Given
+): string {
+  const parts = [brief]
+  if (sharedContext.trim() !== '') {
+    parts.push(`From the user, for every agent of the session:\n${sharedContext.trim()}`)
+  }
   if (shared.length > 0) {
     parts.push(
       `Files the user gave every agent. Read them with your own tools; they may be pictures or documents:\n${bulletList(shared)}`

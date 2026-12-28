@@ -2,6 +2,7 @@ import {
   query as sdkQuery,
   type CanUseTool,
   type EffortLevel,
+  type HookCallback,
   type Options,
   type PermissionMode,
   type Query,
@@ -14,6 +15,7 @@ import { asObject, asText as textOf } from '../agents/catalog/collect'
 import { insideFence } from '../fence/machine'
 import type { Fence } from '../fence/rules'
 import type { AgentRoad, AgentToolsServer, Listener } from './agent'
+import { claudeCostSoFar, claudeUsage } from './usage'
 
 /** The first line of a text: a command can be long. */
 const firstLine = (text: string): string => text.split('\n', 1)[0].trim()
@@ -160,6 +162,22 @@ export function claudeTools(tools: AgentToolsServer): Pick<Options, 'mcpServers'
   }
 }
 
+/** The mode in which Claude Code asks before each change, as its `--permission-mode` names it. */
+const MANUAL = 'manual'
+
+/**
+ * The mode Claude Code says it is in, from a message that tells it: the one
+ * that opens a turn, and the one it sends when its mode changes. Its
+ * messages call "default" the mode its `--permission-mode` calls "manual":
+ * the name of the flag is given, as the user chooses among those.
+ */
+export function claudeMode(message: unknown): string | undefined {
+  const given = asObject(message)
+  if (given.type !== 'system') return undefined
+  const mode = textOf(given.permissionMode)
+  return mode === 'default' ? MANUAL : mode
+}
+
 /**
  * Opens Claude Code for one agent, in `cwd`: the user's own claude, with
  * Claude Code's own system prompt and the user's settings, as in a terminal,
@@ -174,6 +192,8 @@ export function openClaude(
   const input = messageQueue()
   /** The id of the conversation, as Claude Code last told it. */
   let sessionId: string | undefined
+  /** What Claude Code said all the turns of this process cost, at the end of the last one. */
+  let costSoFar = 0
   /** What was chosen for the agent, as Claude Code has it now. */
   let now: AgentChange = { model: setting.model, effort: setting.effort, mode: setting.mode }
   /** What Claude Code asks, put to the user: once, either way, and the next time it asks again. */
@@ -187,6 +207,19 @@ export function openClaude(
     }
     return { behavior: 'deny', message: 'Nobody can answer: the turn stopped.', interrupt: true }
   }
+  /**
+   * Tells the effort a turn ran with, when it is not the one chosen: Claude
+   * Code chooses one itself when none is chosen, and runs a lower one when
+   * the model does not take the one chosen.
+   */
+  const tellEffort: HookCallback = async (ended) => {
+    const effort = textOf(asObject(asObject(ended).effort).level)
+    if (effort !== undefined && effort !== now.effort) {
+      now = { ...now, effort }
+      listen.setting?.({ effort })
+    }
+    return {}
+  }
   const session = query({
     prompt: input.messages,
     options: {
@@ -199,6 +232,8 @@ export function openClaude(
       ...(setting.mode ? { permissionMode: setting.mode as PermissionMode } : {}),
       // Claude Code takes this mode only when told it is meant.
       ...(setting.mode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
+      // At the end of each turn Claude Code tells the effort the turn ran with.
+      hooks: { Stop: [{ hooks: [tellEffort] }] },
       // Claude Code's questions come to the app only when there is someone to ask.
       ...(listen.ask === undefined ? {} : { canUseTool }),
       ...(keep ? {} : { persistSession: false }),
@@ -225,9 +260,17 @@ export function openClaude(
           listen.session?.(id)
         }
         if (value.type !== 'result') {
+          const mode = claudeMode(value)
+          if (mode !== undefined && mode !== now.mode && !(mode === MANUAL && now.mode === '')) {
+            now = { ...now, mode }
+            listen.setting?.({ mode })
+          }
           for (const activity of claudeActivity(value)) listen.activity?.(activity)
           continue
         }
+        const usage = claudeUsage(value, costSoFar)
+        costSoFar = claudeCostSoFar(value) || costSoFar
+        if (usage !== undefined) listen.usage?.(usage)
         if (value.subtype === 'success' && !value.is_error) return value.result
         throw new Error(
           value.subtype === 'success'

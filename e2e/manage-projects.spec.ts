@@ -1,7 +1,7 @@
 import { readdir, stat } from 'fs/promises'
 import { expect, test } from '@playwright/test'
 import { projectFolder } from '../src/main/session/store'
-import { chooseSecretary, FAKE_AGY_FIELDS, installFakeAgy, launch, makeHome } from './app'
+import { addFakeAgents, installFakeAgy, launch, makeHome } from './app'
 
 test('a project can be renamed, and removed from the list without touching its folder', async () => {
   const home = await makeHome()
@@ -52,24 +52,7 @@ test('a project removed from the list takes its sessions and their conversations
     await page.getByRole('button', { name: 'Choose folder…' }).click()
 
     // 1. A session with two agents: each has a conversation in agy.
-    await page.getByRole('button', { name: 'Greenfield' }).click()
-    await page.getByRole('textbox', { name: 'What you want' }).fill('A shop that sells tea.')
-    const add = page.getByRole('button', { name: 'Add Agent for Antigravity' })
-    await add.click()
-    await add.click()
-    const team = page.getByRole('list', { name: 'Agents of the session' })
-    for (const index of [0, 1]) {
-      const row = team.getByRole('listitem').nth(index)
-      for (const [field, option] of [
-        ['Model', 'Fake Model'],
-        ['Effort', 'low'],
-        ['Permission mode', 'accept-edits']
-      ]) {
-        await row.getByRole('combobox', { name: field }).click()
-        await page.getByRole('option', { name: option, exact: true }).click()
-      }
-    }
-    await chooseSecretary(page, 'Antigravity', FAKE_AGY_FIELDS)
+    await addFakeAgents(page)
     await page.getByRole('button', { name: 'Start session' }).click()
     const opened = async (): Promise<string[]> =>
       (await agy.asked()).flatMap((line) => /^new (\S+)$/.exec(line)?.[1] ?? [])

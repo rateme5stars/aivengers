@@ -10,7 +10,7 @@ const BLOG: Project = { name: 'blog', path: '/work/blog' }
 const sessionOf = (project: Project): Session => ({
   id: `session-of-${project.name}`,
   project,
-  goal: 'Make it.',
+  mode: 'free',
   agents: [],
   startedAt: '2026-12-21T12:00:00Z'
 })
@@ -45,8 +45,8 @@ vi.mock('@/screens/project-screen', () => ({
     </div>
   )
 }))
-vi.mock('@/screens/session-screen', () => ({
-  SessionScreen: ({ session, shown }: { session: Session; shown: boolean }) => (
+vi.mock('@/screens/room-screen', () => ({
+  RoomScreen: ({ session, shown }: { session: Session; shown: boolean }) => (
     <p>
       Session of {session.project.name}
       {shown ? ', on screen' : ', behind'}

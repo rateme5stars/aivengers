@@ -55,4 +55,30 @@ describe('AgentBar', () => {
     await user.click(screen.getByRole('button', { name: 'Copy the session id' }))
     expect(await navigator.clipboard.readText()).toBe('6a1c0f3e')
   })
+
+  it('locks the model and the effort while the agent is in a turn, and not its mode', () => {
+    const full: AgentCatalog = {
+      ...catalog('claude'),
+      models: [{ id: 'opus', label: 'Opus', efforts: ['low', 'high'] }],
+      modes: [{ id: 'plan', label: 'plan' }]
+    }
+    const setting = { model: 'opus', effort: 'low', mode: 'plan' }
+    const { rerender } = render(
+      <TooltipProvider>
+        <AgentBar brand="claude" catalog={full} setting={setting} working onChange={vi.fn()} />
+      </TooltipProvider>
+    )
+    // A turn keeps its model and its effort; its mode can change.
+    expect(screen.getByRole('combobox', { name: 'Model' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Effort' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toBeEnabled()
+
+    rerender(
+      <TooltipProvider>
+        <AgentBar brand="claude" catalog={full} setting={setting} onChange={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getAllByRole('combobox')).toHaveLength(3)
+    for (const box of screen.getAllByRole('combobox')) expect(box).toBeEnabled()
+  })
 })

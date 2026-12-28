@@ -46,7 +46,6 @@ describe('grokArgs', () => {
   it('keeps its own sandbox off and its agent its own inside the fence', () => {
     const fence: Fence = {
       project: '/w',
-      readonly: true,
       temp: [],
       closed: [],
       open: [],

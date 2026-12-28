@@ -2,13 +2,15 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   API_METHODS,
   channelOf,
-  QNA_CHANNEL,
+  ROOM_CHANNEL,
   SNAPSHOT_CHANNEL,
+  TERMINAL_CHANNEL,
   type Api,
   type ApiEvents,
   type ApiLocal,
-  type QnaState,
-  type SessionSnapshot
+  type RoomState,
+  type SessionSnapshot,
+  type TerminalEvent
 } from '../shared/api'
 
 // The bridge: each method of the API becomes a request to the main process,
@@ -28,11 +30,21 @@ const events: ApiEvents = {
     ipcRenderer.on(SNAPSHOT_CHANNEL, handler)
     return () => ipcRenderer.removeListener(SNAPSHOT_CHANNEL, handler)
   },
-  onQna(listener) {
-    const handler = (_event: Electron.IpcRendererEvent, session: string, state: QnaState): void =>
+  onRoom(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, session: string, state: RoomState): void =>
       listener(session, state)
-    ipcRenderer.on(QNA_CHANNEL, handler)
-    return () => ipcRenderer.removeListener(QNA_CHANNEL, handler)
+    ipcRenderer.on(ROOM_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(ROOM_CHANNEL, handler)
+  },
+  onTerminal(listener) {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      session: string,
+      terminal: string,
+      event: TerminalEvent
+    ): void => listener(session, terminal, event)
+    ipcRenderer.on(TERMINAL_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(TERMINAL_CHANNEL, handler)
   }
 }
 

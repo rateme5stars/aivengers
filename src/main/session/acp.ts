@@ -1,5 +1,5 @@
 import { posix } from 'path'
-import type { AgentChange, PermissionAsk } from '../../shared/api'
+import type { AgentChange, PermissionAsk, TurnUsage } from '../../shared/api'
 import { asList, asObject, asText } from '../agents/catalog/collect'
 import type { Rpc } from '../agents/json-lines'
 import { isInside, type Fence } from '../fence/rules'
@@ -91,6 +91,8 @@ export interface AcpCli {
    * user: for a mode the app runs on behalf of the CLI.
    */
   allows?: () => boolean
+  /** The tokens of a turn, from the answer that ends it, when the CLI counts them. */
+  readUsage?: (answer: unknown) => TurnUsage | undefined
 }
 
 /** What opening an agent of the protocol needs besides its CLI. */
@@ -223,6 +225,8 @@ export async function openAcp(
           )
         )
         flush()
+        const usage = cli.readUsage?.(answer)
+        if (usage !== undefined) listen.usage?.(usage)
         if (answer.stopReason === 'refusal') throw new Error(`${cli.title} refused to answer.`)
         return said
       },
