@@ -4,6 +4,7 @@ import { asList, asObject, asText } from '../agents/catalog/collect'
 import type { Rpc } from '../agents/json-lines'
 import { isInside, type Fence } from '../fence/rules'
 import type { AgentRoad, AgentToolsServer, Listener } from './agent'
+import { acpContext } from './usage'
 
 // Antigravity and Grok are reached through the Agent Client Protocol:
 // JSON-RPC over the standard input and output of the CLI. Each message is a
@@ -159,6 +160,8 @@ export async function openAcp(
   rpc.onNotification((method, params) => {
     if (method !== 'session/update') return
     const update = asObject(asObject(params).update)
+    const held = acpContext(params)
+    if (held !== undefined) listen.context?.(held)
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         // A piece may be only a space or a line break: it is kept, or the words around it join.

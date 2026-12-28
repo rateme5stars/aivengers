@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react'
-import { ClipboardList, Gauge, History, MessagesSquare, SquareTerminal } from 'lucide-react'
+import {
+  ClipboardList,
+  History,
+  LayoutDashboard,
+  MessagesSquare,
+  SquareTerminal
+} from 'lucide-react'
 import { toast } from 'sonner'
 import type { AgentCatalog, RoomAgent, RoomState, Session, TerminalInfo } from '@shared/api'
 import { AgentChat } from '@/components/session/agent-chat'
@@ -186,9 +192,9 @@ export function RoomScreen({
             },
             {
               key: USAGE_TAB,
-              label: 'Usage',
-              tooltip: 'Usage',
-              icon: Gauge
+              label: 'Dashboard',
+              tooltip: 'Dashboard',
+              icon: LayoutDashboard
             }
           ]}
           agents={agents.filter((agent) => agent.presence !== 'left')}
@@ -227,7 +233,7 @@ export function RoomScreen({
           ) : tab === HISTORY_TAB ? (
             <HistoryPanel agents={gone} entries={room.entries} snapshot={snapshot} />
           ) : tab === USAGE_TAB ? (
-            <UsagePanel agents={agents} snapshot={snapshot} />
+            <UsagePanel agents={agents} snapshot={snapshot} catalogs={catalogs} />
           ) : side === undefined ? (
             <Room
               entries={room.entries}

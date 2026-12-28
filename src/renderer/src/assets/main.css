@@ -74,6 +74,11 @@
   --chart-3: oklch(0.6 0.09 20);
   --chart-4: oklch(0.55 0.06 120);
   --chart-5: oklch(0.45 0.05 60);
+  /* The four kinds of tokens on the Usage charts: told apart also without red and green. */
+  --tokens-input: #257de0;
+  --tokens-cache-read: #f47230;
+  --tokens-cache-write: #00b894;
+  --tokens-output: #f2a600;
   --radius: 0.625rem;
   --sidebar: oklch(0.955 0.028 88);
   --sidebar-foreground: oklch(0.26 0.03 60);
@@ -110,6 +115,10 @@
   --chart-3: oklch(0.74 0.1 25);
   --chart-4: oklch(0.76 0.06 120);
   --chart-5: oklch(0.88 0.03 85);
+  --tokens-input: #338ced;
+  --tokens-cache-read: #e76624;
+  --tokens-cache-write: #00a888;
+  --tokens-output: #d28e05;
   --sidebar: oklch(0.23 0.016 70);
   --sidebar-foreground: oklch(0.95 0.025 90);
   --sidebar-primary: oklch(0.86 0.07 85);

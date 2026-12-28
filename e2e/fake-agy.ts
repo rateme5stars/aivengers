@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -322,7 +323,8 @@ function acp(): void {
       case 'initialize':
         return reply({ protocolVersion: 1, agentCapabilities: {}, authMethods: [] })
       case 'session/new':
-        id = `fake-${process.pid}`
+        // Not by the id of the process alone: inside a fence that gives each its own, two have the same.
+        id = `fake-${process.pid}-${randomUUID().slice(0, 8)}`
         note(`new ${id}`)
         noteAppTools(params.mcpServers)
         return reply({ sessionId: id, ...opened() })

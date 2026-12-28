@@ -1,7 +1,10 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import type { RoomAgent, SessionSnapshot } from '@shared/api'
+import type { AgentCatalog, RoomAgent, SessionSnapshot } from '@shared/api'
 import { AgentLogo } from '@/components/agent-logo'
+import { PlanLimits } from '@/components/plan-limits'
+import { UsageCharts } from '@/components/session/usage-charts'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Table,
   TableBody,
@@ -13,9 +16,11 @@ import {
 } from '@/components/ui/table'
 import { agentColor } from '@/lib/agents'
 import {
+  cutFirstLine,
   formatCost,
   formatDuration,
   formatTokens,
+  readContext,
   sumTurns,
   totalTokens,
   usedTurns,
@@ -31,9 +36,12 @@ const NONE = '—'
 function Counts({
   ms,
   usage,
+  context,
   running = false
 }: {
   ms?: number
+  /** How many tokens the conversation holds: of one agent only, so none for several. */
+  context?: number | undefined
   usage?: UsedTotal['usage']
   /** The turn has not ended: its counts come with its end. */
   running?: boolean
@@ -42,6 +50,9 @@ function Counts({
   return (
     <>
       <TableCell className={NUMBER}>{ms === undefined ? none : formatDuration(ms)}</TableCell>
+      <TableCell className={NUMBER}>
+        {context === undefined ? none : formatTokens(context)}
+      </TableCell>
       <TableCell className={NUMBER}>{usage ? formatTokens(usage.input) : none}</TableCell>
       <TableCell className={NUMBER}>{usage ? formatTokens(usage.cacheRead) : none}</TableCell>
       <TableCell className={NUMBER}>{usage ? formatTokens(usage.cacheWrite) : none}</TableCell>
@@ -56,6 +67,15 @@ function Counts({
   )
 }
 
+/** How many turns ended failed: red when some did. */
+function Failed({ count }: { count: number }): React.JSX.Element {
+  return (
+    <TableCell className={cn(NUMBER, count > 0 && 'font-medium text-destructive')}>
+      {count}
+    </TableCell>
+  )
+}
+
 /** The head of a column of counts, with the unit they are in under its name. */
 function Unit({ label, unit }: { label: string; unit: string }): React.JSX.Element {
   return (
@@ -66,10 +86,134 @@ function Unit({ label, unit }: { label: string; unit: string }): React.JSX.Eleme
   )
 }
 
-/** The first line of a message, cut short. */
-const firstLine = (message: string): string => {
-  const line = message.split('\n').find((one) => one.trim() !== '') ?? ''
-  return line.length > 60 ? `${line.slice(0, 60)}…` : line
+/** How many turns of an agent show at once, how high one is, and how many more come with each step back. */
+const TURNS_SHOWN = 5
+const TURN_HEIGHT = 37
+const TURNS_MORE = 20
+
+/**
+ * The turns of an agent, under its row: the newest five show, the older ones
+ * by scrolling up in this part alone. Only the newest are drawn at first;
+ * older ones are drawn as the scroll nears them.
+ */
+function TurnRows({
+  turns,
+  widths
+}: {
+  turns: UsedTurn[]
+  /** How wide each column of the table around is. */
+  widths: number[]
+}): React.JSX.Element {
+  const [drawn, setDrawn] = useState(TURNS_MORE)
+  const scroller = useRef<HTMLDivElement>(null)
+  /** How high the turns were before older ones were drawn over them. */
+  const before = useRef<number | undefined>(undefined)
+  const first = Math.max(0, turns.length - drawn)
+  useLayoutEffect(() => {
+    const element = scroller.current
+    if (!element) return
+    // At first the newest show; after older ones come, what was on screen stays there.
+    element.scrollTop =
+      before.current === undefined
+        ? element.scrollHeight
+        : element.scrollTop + element.scrollHeight - before.current
+    before.current = element.scrollHeight
+  }, [first])
+  return (
+    <div
+      ref={scroller}
+      className="overflow-y-auto bg-muted/30"
+      style={{ maxHeight: TURNS_SHOWN * TURN_HEIGHT }}
+      tabIndex={turns.length > TURNS_SHOWN ? 0 : undefined}
+      onScroll={(event) => {
+        if (first > 0 && event.currentTarget.scrollTop < TURN_HEIGHT * 2) {
+          before.current = event.currentTarget.scrollHeight
+          setDrawn((now) => now + TURNS_MORE)
+        }
+      }}
+    >
+      <table className="w-full table-fixed text-sm text-muted-foreground">
+        <colgroup>
+          {widths.map((width, index) => (
+            <col key={index} style={{ width }} />
+          ))}
+        </colgroup>
+        <tbody>
+          {turns.slice(first).map((turn, index) => (
+            <TableRow key={first + index} style={{ height: TURN_HEIGHT }}>
+              <TableCell className="max-w-0 pl-12">
+                <span className="block truncate" title={turn.message}>
+                  {first + index + 1}. {cutFirstLine(turn.message)}
+                </span>
+              </TableCell>
+              <TableCell />
+              <TableCell className={cn(NUMBER, turn.failed && 'font-medium text-destructive')}>
+                {turn.failed ? 'failed' : ''}
+              </TableCell>
+              <Counts
+                running={!turn.ended}
+                context={turn.context}
+                {...(turn.ms === undefined ? {} : { ms: turn.ms })}
+                {...(turn.usage === undefined ? {} : { usage: turn.usage })}
+              />
+            </TableRow>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** What is left of the plan of each CLI of the session, one card a CLI. */
+function PlanLimitsByCli({
+  agents,
+  catalogs
+}: {
+  agents: RoomAgent[]
+  catalogs: Record<string, AgentCatalog>
+}): React.JSX.Element {
+  // Each CLI once, in the order its first agent came.
+  const clis = agents.filter(
+    (agent, index) => agents.findIndex((one) => one.brand === agent.brand) === index
+  )
+  return (
+    <section aria-label="Plan limits" className="mb-6">
+      <h3 className="text-sm font-medium">Plan limits</h3>
+      <ul className="mt-2 grid gap-3 sm:grid-cols-2">
+        {clis.map(({ brand, title }) => {
+          const catalog = catalogs[brand]
+          return (
+            <li key={brand}>
+              <Card
+                className="h-full gap-3 py-4"
+                style={{ '--who': agentColor(brand) } as React.CSSProperties}
+              >
+                <CardHeader className="px-4">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <AgentLogo
+                      agent={brand}
+                      className="size-4 shrink-0"
+                      style={{ color: agentColor(brand) }}
+                    />
+                    {title}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="px-4">
+                  <PlanLimits
+                    usage={catalog?.usage}
+                    title={title}
+                    {...(catalog?.problems.usage === undefined
+                      ? {}
+                      : { problem: catalog.problems.usage })}
+                  />
+                </CardContent>
+              </Card>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
 }
 
 /**
@@ -79,13 +223,28 @@ const firstLine = (message: string): string => {
  */
 export function UsagePanel({
   agents,
-  snapshot
+  snapshot,
+  catalogs = {}
 }: {
   /** Every agent that is or was in the session, in the order they came. */
   agents: RoomAgent[]
   snapshot: SessionSnapshot
+  /** What the CLI of each agent reports, by CLI: the limits of the plan are there. */
+  catalogs?: Record<string, AgentCatalog>
 }): React.JSX.Element {
   const [open, setOpen] = useState<string[]>([])
+  // How wide each column of the table is: the turns of an agent, in a table of their own, follow them.
+  const head = useRef<HTMLTableRowElement>(null)
+  const [widths, setWidths] = useState<number[]>([])
+  useEffect(() => {
+    const row = head.current
+    if (!row) return
+    const readWidths = (): void =>
+      setWidths([...row.cells].map((cell) => cell.getBoundingClientRect().width))
+    const sizes = new ResizeObserver(readWidths)
+    for (const cell of row.cells) sizes.observe(cell)
+    return () => sizes.disconnect()
+  }, [])
   const rows = agents
     .filter((agent) => agent.presence !== 'joining' || snapshot.agents[agent.name] !== undefined)
     .map((agent) => {
@@ -96,12 +255,17 @@ export function UsagePanel({
   const uncounted = all.uncounted
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <PlanLimitsByCli agents={agents} catalogs={catalogs} />
+      <UsageCharts rows={rows} />
       <Table aria-label="Usage">
         <TableHeader>
-          <TableRow>
-            <TableHead>Agent</TableHead>
+          <TableRow ref={head}>
+            {/* The names take what the counts leave, and are cut there. */}
+            <TableHead className="w-full">Agent</TableHead>
             <TableHead className={NUMBER}>Turns</TableHead>
+            <TableHead className={NUMBER}>Failed</TableHead>
             <TableHead className={NUMBER}>Run time</TableHead>
+            <Unit label="Context" unit="tokens" />
             <Unit label="Input" unit="tokens" />
             <Unit label="Cache read" unit="tokens" />
             <Unit label="Cache write" unit="tokens" />
@@ -146,24 +310,16 @@ export function UsagePanel({
                     </button>
                   </TableCell>
                   <TableCell className={NUMBER}>{total.turns}</TableCell>
-                  <Counts ms={total.ms} usage={total.usage} />
+                  <Failed count={total.failed} />
+                  <Counts ms={total.ms} usage={total.usage} context={readContext(turns)} />
                 </TableRow>
-                {shown &&
-                  turns.map((turn: UsedTurn, index) => (
-                    <TableRow key={index} className="bg-muted/30 text-muted-foreground">
-                      <TableCell className="pl-12">
-                        <span title={turn.message}>
-                          {index + 1}. {firstLine(turn.message)}
-                        </span>
-                      </TableCell>
-                      <TableCell />
-                      <Counts
-                        running={!turn.ended}
-                        {...(turn.ms === undefined ? {} : { ms: turn.ms })}
-                        {...(turn.usage === undefined ? {} : { usage: turn.usage })}
-                      />
-                    </TableRow>
-                  ))}
+                {shown && (
+                  <TableRow className="hover:bg-transparent">
+                    <TableCell colSpan={11} className="p-0">
+                      <TurnRows turns={turns} widths={widths} />
+                    </TableCell>
+                  </TableRow>
+                )}
               </Fragment>
             )
           })}
@@ -172,16 +328,17 @@ export function UsagePanel({
           <TableRow>
             <TableCell className="font-medium">All agents</TableCell>
             <TableCell className={NUMBER}>{all.turns}</TableCell>
+            <Failed count={all.failed} />
             <Counts ms={all.ms} usage={all.usage} />
           </TableRow>
         </TableFooter>
       </Table>
-      <p className="mt-3 text-xs text-muted-foreground">
-        Tokens are what each CLI counted for its own turns, read when a turn ends. Run time is from
-        a message to the end of its turn. Cost shows only for a CLI that tells it.
-        {uncounted > 0 &&
-          ` ${uncounted} ${uncounted === 1 ? 'turn has' : 'turns have'} no count: the CLI gave none, or the turn ran before the app kept counts.`}
-      </p>
+      {uncounted > 0 && (
+        <p className="mt-3 text-xs text-muted-foreground">
+          {uncounted} {uncounted === 1 ? 'turn has' : 'turns have'} no count: the CLI gave none, or
+          the turn ran before the app kept counts.
+        </p>
+      )}
     </div>
   )
 }
