@@ -1,4 +1,4 @@
-import type { Activity, AgentChange, PermissionAsk } from '../../shared/api'
+import type { Activity, AgentChange, PermissionAsk, TurnUsage } from '../../shared/api'
 
 /**
  * The road to one agent of a session: its own CLI, running in the folder of
@@ -21,6 +21,12 @@ export interface AgentRoad {
   closeCli(): void
 }
 
+/**
+ * A change of setting that a CLI takes only when it starts: its road is
+ * closed, and the next one opens with the change, on the same conversation.
+ */
+export class NeedsNewStart extends Error {}
+
 /** The app's tools for an agent: an MCP server on this machine, by its name. */
 export interface AgentToolsServer {
   name: string
@@ -33,6 +39,18 @@ export interface AgentToolsServer {
 export interface Listener {
   /** What the agent writes and does during a turn. */
   activity: (activity: Activity) => void
+  /**
+   * The tokens the CLI counted, for the turn that runs: for the whole turn,
+   * or for a part of it; the parts of a turn add up.
+   */
+  usage: (usage: TurnUsage) => void
+  /**
+   * What the CLI says it runs with now, where that is not what it was last
+   * given: an agent may leave a mode itself, as Claude Code leaves its plan
+   * mode once the user allows it, and a CLI may run a model with another
+   * effort than the one chosen, when the model does not take that one.
+   */
+  setting: (change: Partial<AgentChange>) => void
   /** The id the CLI gives the conversation, as soon as it tells it. */
   session: (id: string) => void
   /**

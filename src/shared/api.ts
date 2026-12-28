@@ -193,6 +193,23 @@ export interface SessionInfo {
 /** The session, or every reason it could not start, in words for the user. */
 export type StartResult = { session: Session } | { problems: string[] }
 
+/**
+ * The tokens of one turn, as the CLI of the agent counted them. The four
+ * counts do not overlap: their sum is all the turn used.
+ */
+export interface TurnUsage {
+  /** Tokens the model read that came from no cache. */
+  input: number
+  /** Tokens the model wrote, with those of its reasoning. */
+  output: number
+  /** Tokens the model read from a cache. */
+  cacheRead: number
+  /** Tokens written to a cache. */
+  cacheWrite: number
+  /** What the CLI says the turn cost, in US dollars, when it says. */
+  costUsd?: number
+}
+
 /** One thing an agent was given or did, in the order it came. */
 export type Activity =
   /** A message the user sent it. */
@@ -207,8 +224,12 @@ export type Activity =
   | { kind: 'refused'; tool: string; detail: string }
   /** What went wrong. */
   | { kind: 'error'; text: string }
-  /** The end of a turn: the agent waits for the next message. */
-  | { kind: 'turn_end' }
+  /**
+   * The end of a turn: the agent waits for the next message. `ms` is how
+   * long the turn ran, from the message to its end; `usage` the tokens its
+   * CLI counted for it, when it counted. Absent in a session kept before.
+   */
+  | { kind: 'turn_end'; ms?: number; usage?: TurnUsage }
 
 /** What an agent's CLI asks the user's permission for, while its turn waits. */
 export interface PermissionAsk {
@@ -344,6 +365,8 @@ export interface Api {
   removeProject(path: string): Promise<Project[]>
   /** The entries of a folder of an open project; the empty path is the project folder. */
   listFolder(project: string, path: string): Promise<FolderEntry[]>
+  /** Opens the folder of an open project in the file manager of the system: Finder, Explorer… */
+  showProjectFolder(project: string): Promise<void>
   /** The paths of a project that the agents cannot reach. */
   closedPaths(project: string): Promise<ClosedPath[]>
   /**
@@ -459,6 +482,7 @@ const METHODS: Record<keyof Api, true> = {
   renameProject: true,
   removeProject: true,
   listFolder: true,
+  showProjectFolder: true,
   closedPaths: true,
   setClosedPaths: true,
   fenceState: true,

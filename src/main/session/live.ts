@@ -6,7 +6,8 @@ import type {
   PermissionAsk,
   Session,
   SessionAgent,
-  SessionSnapshot
+  SessionSnapshot,
+  TurnUsage
 } from '../../shared/api'
 import { AGENTS, locateAgents } from '../agents/agents'
 import { posix } from 'path'
@@ -14,11 +15,12 @@ import { fenceNote, fenceRules, pathRuleText } from '../fence/explain'
 import { buildFence, thisMachine, NEEDS, sandboxTool } from '../fence/machine'
 import type { Fence } from '../fence/rules'
 import { appTools, type AgentTool, type AppTools, type ToolsEndpoint } from '../tools/server'
-import type { AgentRoad, Listener } from './agent'
+import { NeedsNewStart, type AgentRoad, type Listener } from './agent'
 import { openAgy } from './agy'
 import { openClaude } from './claude'
 import { openCodex } from './codex'
 import { openGrok } from './grok'
+import { addUsage } from './usage'
 
 /**
  * Opens the road to an agent in the folder of the project, or says why it
@@ -224,6 +226,8 @@ export class LiveSession {
   private readonly roads = new Map<string, Promise<AgentRoad>>()
   /** The agents whose turn the user stopped. */
   private readonly stopped = new Set<string>()
+  /** The turn each agent is in, by its name: when it started, and the tokens its CLI counted so far. */
+  private readonly turns = new Map<string, { startedAt: number; usage?: TurnUsage }>()
   /** What the agents wait for the user's permission for, by the id of each request. */
   private readonly asked = new Map<
     string,
@@ -416,7 +420,22 @@ export class LiveSession {
     this.findAgent(name)
     const road = this.roads.get(name)
     // A CLI that is not open yet opens with them.
-    if (road !== undefined) await (await road).changeSetting(change)
+    if (road !== undefined) {
+      try {
+        await (await road).changeSetting(change)
+      } catch (error) {
+        if (!(error instanceof NeedsNewStart)) throw error
+        // A turn would end with its CLI.
+        if (this.views[name].status === 'working') {
+          throw new Error(
+            `${name} takes this change only when its CLI starts again: make it once its turn has ended.`,
+            { cause: error }
+          )
+        }
+        // Its CLI ends here: the next message opens it with the change, on the same conversation.
+        this.dropAgentRoad(name)
+      }
+    }
     if (this.closed) return
     this.views[name].setting = { ...change }
     this.publishChange()
@@ -435,7 +454,7 @@ export class LiveSession {
       view.status = 'waiting'
       view.activity.push(
         { kind: 'error', text: 'The session closed during this turn.' },
-        { kind: 'turn_end' }
+        this.endTurn(this.nameOf(view))
       )
       ended = true
     }
@@ -466,6 +485,7 @@ export class LiveSession {
   private async runTurn(agent: SessionAgent, text: string): Promise<TurnEnd> {
     const { name } = agent
     const conversation = this.views[name].sessionId
+    this.turns.set(name, { startedAt: Date.now() })
     let end: TurnEnd = { outcome: 'done' }
     try {
       const road = await this.openAgentRoad(agent)
@@ -487,12 +507,28 @@ export class LiveSession {
     if (end.outcome === 'stopped')
       this.addActivity(name, { kind: 'error', text: 'You stopped this turn.' })
     this.views[name].status = end.outcome === 'failed' ? 'failed' : 'waiting'
-    this.addActivity(name, { kind: 'turn_end' })
+    this.addActivity(name, this.endTurn(name))
     // The CLI names another conversation than the one it was to go on with: it started anew.
     if (conversation !== undefined && this.views[name].sessionId !== conversation) {
       end = { ...end, newConversation: true }
     }
     return end
+  }
+
+  /** The name of the agent a view is of. */
+  private nameOf(view: AgentView): string {
+    return Object.keys(this.views).find((name) => this.views[name] === view) ?? ''
+  }
+
+  /** The entry that ends the turn an agent is in: how long it ran, and the tokens its CLI counted. */
+  private endTurn(name: string): Extract<Activity, { kind: 'turn_end' }> {
+    const turn = this.turns.get(name)
+    this.turns.delete(name)
+    return {
+      kind: 'turn_end',
+      ...(turn === undefined ? {} : { ms: Date.now() - turn.startedAt }),
+      ...(turn?.usage === undefined ? {} : { usage: turn.usage })
+    }
   }
 
   /**
@@ -523,6 +559,15 @@ export class LiveSession {
         this.session.project.path,
         {
           activity: (activity) => this.addActivity(agent.name, activity),
+          usage: (usage) => {
+            const turn = this.turns.get(agent.name)
+            if (turn !== undefined) turn.usage = addUsage(turn.usage, usage)
+          },
+          setting: (change) => {
+            if (this.closed) return
+            view.setting = { ...view.setting, ...change }
+            this.publishChange()
+          },
           session: (id) => {
             if (this.closed || view.sessionId === id) return
             view.sessionId = id

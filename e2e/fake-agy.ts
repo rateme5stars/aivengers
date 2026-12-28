@@ -352,7 +352,16 @@ function acp(): void {
           if (!open) return
           open = false
           if (turn === end) turn = undefined
-          reply({ stopReason })
+          // The tokens of the turn, as Antigravity counts them.
+          reply({
+            stopReason,
+            usage: {
+              inputTokens: 100,
+              outputTokens: 20,
+              cachedReadTokens: 3000,
+              cachedWriteTokens: 0
+            }
+          })
         }
         turn = end
         void prompt(text, end)

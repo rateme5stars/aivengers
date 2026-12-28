@@ -1,9 +1,9 @@
 import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ChildProcess } from 'child_process'
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentSetting } from '../../shared/api'
+import type { AgentChange, AgentSetting } from '../../shared/api'
 import type { Fence } from '../fence/rules'
-import { claudeActivity, claudeTool, fencedClaude, openClaude } from './claude'
+import { claudeActivity, claudeMode, claudeTool, fencedClaude, openClaude } from './claude'
 
 const LOCATED = { file: '/bin/claude', env: { PATH: '/bin' } }
 const SETTING: AgentSetting = {
@@ -67,6 +67,7 @@ describe('openClaude', () => {
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       model: 'opus',
       effort: 'high',
+      hooks: { Stop: [{ hooks: [expect.any(Function)] }] },
       permissionMode: 'plan'
     })
   })
@@ -137,6 +138,7 @@ describe('openClaude', () => {
       env: LOCATED.env,
       pathToClaudeCodeExecutable: '/bin/claude',
       systemPrompt: { type: 'preset', preset: 'claude_code' },
+      hooks: { Stop: [{ hooks: [expect.any(Function)] }] },
       persistSession: false
     })
   })
@@ -257,6 +259,64 @@ describe('openClaude', () => {
     expect(claude.controls.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: null })
     expect(claude.controls.setPermissionMode).toHaveBeenCalledWith('default')
     expect(claude.controls.setModel).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells the mode Claude Code went to itself, by the name the user chooses it with', async () => {
+    const system = (subtype: string, permissionMode: string): Partial<SDKMessage> =>
+      ({ type: 'system', subtype, permissionMode }) as unknown as Partial<SDKMessage>
+    const claude = fake((text) =>
+      text === 'Plan'
+        ? [system('init', 'plan'), system('status', 'default'), success('Done.')]
+        : [system('init', 'default'), success('Done.')]
+    )
+    const told: string[] = []
+    const agent = openClaude(LOCATED, { ...SETTING, mode: 'plan' }, '/w', {
+      query: claude.query,
+      listen: { setting: (change) => told.push(change.mode!) }
+    })
+
+    // It says the mode it was given, then leaves it: only the change is told.
+    await agent.sendMessage('Plan')
+    expect(told).toEqual(['manual'])
+    // The same mode again is no news.
+    await agent.sendMessage('Go on')
+    expect(told).toEqual(['manual'])
+
+    // The app has it right: choosing plan again is a change, and is sent.
+    await agent.changeSetting({ model: SETTING.model, effort: SETTING.effort, mode: 'plan' })
+    expect(claude.controls.setPermissionMode).toHaveBeenCalledWith('plan')
+  })
+
+  it('tells the effort a turn ran with when it is not the one chosen', async () => {
+    const claude = fake(() => [])
+    const told: Partial<AgentChange>[] = []
+    const agent = openClaude(LOCATED, { ...SETTING, effort: 'xhigh' }, '/w', {
+      query: claude.query,
+      listen: { setting: (change) => told.push(change) }
+    })
+    const stop = claude.options().hooks!.Stop![0].hooks[0]
+    const end = (effort?: { level: string }): unknown =>
+      stop({ effort } as never, undefined, { signal: new AbortController().signal })
+
+    // The effort chosen is no news; a model without effort tells none.
+    await end({ level: 'xhigh' })
+    await end()
+    expect(told).toEqual([])
+    // The model does not take the one chosen: Claude Code ran a lower one.
+    await end({ level: 'high' })
+    expect(told).toEqual([{ effort: 'high' }])
+
+    // The app has it right: choosing xhigh again is a change, and is sent.
+    await agent.changeSetting({ model: SETTING.model, effort: 'xhigh', mode: SETTING.mode })
+    expect(claude.controls.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'xhigh' })
+  })
+
+  it('reads the mode only from the messages that tell it', () => {
+    expect(claudeMode({ type: 'system', subtype: 'status', permissionMode: 'acceptEdits' })).toBe(
+      'acceptEdits'
+    )
+    expect(claudeMode({ type: 'system', subtype: 'thinking_tokens' })).toBeUndefined()
+    expect(claudeMode({ type: 'assistant', permissionMode: 'plan' })).toBeUndefined()
   })
 
   it('stops the turn the agent is in', async () => {

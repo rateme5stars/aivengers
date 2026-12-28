@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { stat } from 'fs/promises'
 import { join } from 'path'
 import {
@@ -369,6 +369,13 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       if (!(await recent.hasProject(project))) throw new Error('This project is not in the list.')
       return listFolder(project, path)
     },
+    async showProjectFolder(project) {
+      // Only the folder of a project the user opened.
+      if (!(await recent.hasProject(project))) throw new Error('This project is not in the list.')
+      // Electron gives the reason as text when the system could not open it.
+      const problem = await shell.openPath(project)
+      if (problem !== '') throw new Error(problem)
+    },
     closedPaths: (project) => recent.closedPaths(project),
     async setClosedPaths(project, closed) {
       const kept = await recent.setClosedPaths(project, closed)
@@ -450,9 +457,15 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     stopAgent: (session, agent) => running(session).lead.stopAgentTurn(agent),
     async configureAgent(session, agent, change) {
       const live = running(session)
-      // A turn runs with what it started with: the window locks the fields meanwhile.
-      if (live.lead.listAgentsInTurn().includes(agent)) {
-        throw new Error(`${agent} is in a turn: change its settings once it has ended.`)
+      // A turn keeps the model and the effort it started with: the window locks
+      // those fields meanwhile. Its mode can change: a turn may be long, and
+      // the user is not to answer each question of it for having chosen wrong.
+      const now = live.run.snapshot().agents[agent]?.setting
+      if (
+        live.lead.listAgentsInTurn().includes(agent) &&
+        (change.model !== now?.model || change.effort !== now?.effort)
+      ) {
+        throw new Error(`${agent} is in a turn: change its model and its effort once it has ended.`)
       }
       await live.run.configureAgent(agent, change)
     },

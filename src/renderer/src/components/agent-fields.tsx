@@ -26,6 +26,7 @@ export function AgentFields({
   onChange,
   inline = false,
   disabled = false,
+  locked = [],
   className
 }: {
   catalog: AgentCatalog
@@ -35,6 +36,8 @@ export function AgentFields({
   inline?: boolean
   /** No field can be changed, such as while the agent is in a turn. */
   disabled?: boolean
+  /** The fields that cannot be changed now, by their key: "model", "effort", "mode". */
+  locked?: string[]
   className?: string
 }): React.JSX.Element {
   const id = useId()
@@ -111,7 +114,7 @@ export function AgentFields({
             </Label>
             <Select
               value={field.value}
-              disabled={disabled || field.waiting !== undefined}
+              disabled={disabled || locked.includes(field.key) || field.waiting !== undefined}
               onValueChange={(next) => next !== field.value && onChange(field.pick(next))}
             >
               <SelectTrigger

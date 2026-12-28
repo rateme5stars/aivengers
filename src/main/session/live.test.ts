@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Session, SessionSnapshot } from '../../shared/api'
-import type { AgentRoad, Listener } from './agent'
+import { NeedsNewStart, type AgentRoad, type Listener } from './agent'
 import type { Fence } from '../fence/rules'
 import { fenceNote, pathRuleText } from '../fence/explain'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -246,7 +246,7 @@ describe('LiveSession', () => {
         { kind: 'sent', text: 'Hello' },
         { kind: 'tool', tool: 'Read', detail: 'package.json' },
         { kind: 'text', text: 'Hi.' },
-        { kind: 'turn_end' }
+        { kind: 'turn_end', ms: expect.any(Number) }
       ]
     })
     // The other agent was sent nothing.
@@ -296,7 +296,7 @@ describe('LiveSession', () => {
       activity: [
         { kind: 'sent', text: 'Hello' },
         { kind: 'error', text: 'It broke.' },
-        { kind: 'turn_end' }
+        { kind: 'turn_end', ms: expect.any(Number) }
       ]
     })
     // It takes its next message as any agent that waits.
@@ -462,7 +462,7 @@ describe('LiveSession', () => {
 
     expect(last().agents.Planner.activity.slice(1)).toEqual([
       { kind: 'error', text: 'You stopped this turn.' },
-      { kind: 'turn_end' }
+      { kind: 'turn_end', ms: expect.any(Number) }
     ])
   })
 
@@ -571,7 +571,7 @@ describe('LiveSession', () => {
       activity: [
         { kind: 'sent', text: 'Hello' },
         { kind: 'error', text: 'The session closed during this turn.' },
-        { kind: 'turn_end' }
+        { kind: 'turn_end', ms: expect.any(Number) }
       ]
     })
   })
@@ -587,6 +587,130 @@ describe('LiveSession', () => {
 
     expect(road.closeCli).toHaveBeenCalledTimes(1)
     expect(() => session.agent('Critic').sendMessage('Hi')).toThrow('The session is closed.')
+  })
+})
+
+describe('LiveSession: a change the CLI takes only when it starts', () => {
+  const change = { model: 'm', effort: '', mode: 'read-only' }
+
+  it('ends the CLI, and the next message opens it with the change', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const first = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].answer('Hi.')
+    await first
+
+    road.changeSetting.mockRejectedValueOnce(new NeedsNewStart('Only in a new session.'))
+    await session.configureAgent('Planner', change)
+    await settle()
+    expect(road.closeCli).toHaveBeenCalledTimes(1)
+    expect(last().agents.Planner.setting).toEqual(change)
+
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open.mock.calls.at(-1)![0]).toMatchObject({ name: 'Planner', ...change })
+    turns[1].answer('Hi.')
+    await next
+  })
+
+  it('waits for the end of the turn the agent is in, and changes nothing', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    const before = last().agents.Planner.setting
+
+    road.changeSetting.mockRejectedValueOnce(new NeedsNewStart('Only in a new session.'))
+    await expect(session.configureAgent('Planner', change)).rejects.toThrow(
+      'Planner takes this change only when its CLI starts again: make it once its turn has ended.'
+    )
+    expect(road.closeCli).not.toHaveBeenCalled()
+    expect(last().agents.Planner.setting).toEqual(before)
+    turns[0].answer('Hi.')
+    await turn
+  })
+
+  it('takes during a turn a change the CLI takes at once', async () => {
+    const { open, turns, road } = roads()
+    const { session, last } = live(open)
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+
+    await session.configureAgent('Planner', change)
+    expect(road.changeSetting).toHaveBeenCalledWith(change)
+    expect(last().agents.Planner.setting).toEqual(change)
+    expect(last().agents.Planner.status).toBe('working')
+    turns[0].answer('Hi.')
+    await turn
+  })
+})
+
+describe('LiveSession: what the CLI says it runs with', () => {
+  it('shows the mode the CLI says it is in, and opens it again with that mode', async () => {
+    const { open, turns } = roads()
+    const { session, last } = live(open)
+
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.setting({ mode: 'manual' })
+    expect(last().agents.Planner.setting.mode).toBe('manual')
+    turns[0].fail(new Error('It died.'))
+    await turn
+
+    // The road was dropped with the failure: the next one opens as the agent now is.
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    expect(open.mock.calls.at(-1)![0]).toMatchObject({ name: 'Planner', mode: 'manual' })
+    turns[1].answer('Hi.')
+    await next
+  })
+})
+
+describe('LiveSession: what a turn used', () => {
+  it('keeps with the end of a turn how long it ran and the tokens its CLI counted, part by part', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.usage({ input: 10, output: 1, cacheRead: 100, cacheWrite: 0 })
+    turns[0].listen.usage({ input: 5, output: 2, cacheRead: 50, cacheWrite: 7, costUsd: 0.01 })
+    turns[0].answer('Hi.')
+    await turn
+
+    expect(session.snapshot().agents.Planner.activity.at(-1)).toEqual({
+      kind: 'turn_end',
+      ms: expect.any(Number),
+      usage: { input: 15, output: 3, cacheRead: 150, cacheWrite: 7, costUsd: 0.01 }
+    })
+
+    // The next turn starts from nothing; a CLI that counts nothing leaves no count.
+    const next = session.agent('Planner').sendMessage('Again')
+    await settle()
+    turns[1].answer('Hi.')
+    await next
+    expect(session.snapshot().agents.Planner.activity.at(-1)).toEqual({
+      kind: 'turn_end',
+      ms: expect.any(Number)
+    })
+  })
+
+  it('keeps what was counted before a turn failed', async () => {
+    const { open, turns } = roads()
+    const { session } = live(open)
+
+    const turn = session.agent('Planner').sendMessage('Hello')
+    await settle()
+    turns[0].listen.usage({ input: 10, output: 1, cacheRead: 0, cacheWrite: 0 })
+    turns[0].fail(new Error('It died.'))
+    await turn
+
+    expect(session.snapshot().agents.Planner.activity.at(-1)).toMatchObject({
+      kind: 'turn_end',
+      usage: { input: 10, output: 1 }
+    })
   })
 })
 

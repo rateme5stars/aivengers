@@ -5,6 +5,7 @@ import { JsonLines, type Rpc } from '../agents/json-lines'
 import type { Fence } from '../fence/rules'
 import type { AgentRoad } from './agent'
 import { openAcp, type AcpCli, type AcpWays } from './acp'
+import { agyUsage } from './usage'
 
 // Antigravity is reached through the Agent Client Protocol, `agy acp`. It
 // takes a model and a mode in the conversation; its efforts are models.
@@ -30,6 +31,7 @@ export function agyModelId(offered: Offered[], model: string, effort: string): s
 
 const AGY: AcpCli = {
   title: 'Antigravity',
+  readUsage: agyUsage,
   async applySetting({ rpc, id, opened }, change, before) {
     const models = asObject(opened.models)
     const offered: Offered[] = asList(models.availableModels).map((one) => ({

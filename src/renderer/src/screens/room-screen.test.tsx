@@ -737,6 +737,96 @@ describe('RoomScreen', () => {
     expect(screen.getByRole('menuitem', { name: 'Remove…' })).toHaveAttribute('data-disabled')
   })
 
+  it('shows what each agent used, also one that left, and each of its turns', async () => {
+    const user = userEvent.setup()
+    show()
+    const setting = { model: 'm', effort: '', mode: '' }
+    act(() => {
+      pushRoom(session.id, room({ agents: standing({ Checker: 'left' }) }))
+      push({
+        session: session.id,
+        version: version++,
+        agents: {
+          Builder: {
+            status: 'working',
+            setting,
+            activity: [
+              { kind: 'sent', text: 'Build the cart.\nMore.' },
+              {
+                kind: 'turn_end',
+                ms: 65_000,
+                usage: { input: 1000, output: 200, cacheRead: 3000, cacheWrite: 0, costUsd: 0.5 }
+              },
+              { kind: 'sent', text: 'Go on.' }
+            ]
+          },
+          Checker: {
+            status: 'waiting',
+            setting,
+            activity: [
+              { kind: 'sent', text: 'Review.' },
+              {
+                kind: 'turn_end',
+                ms: 5_000,
+                usage: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 }
+              },
+              { kind: 'sent', text: 'Old turn.' },
+              { kind: 'turn_end' }
+            ]
+          }
+        }
+      })
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Usage' }))
+    const table = within(screen.getByRole('table', { name: 'Usage' }))
+    const cells = (row: HTMLElement): string[] =>
+      within(row)
+        .getAllByRole('cell')
+        .map((cell) => cell.textContent ?? '')
+    const [, builder, checker, all] = table.getAllByRole('row')
+    expect(cells(builder)).toEqual([
+      'Builder',
+      '2',
+      '1m 05s',
+      '1,000',
+      '3,000',
+      '0',
+      '200',
+      '4,200',
+      '$0.5000'
+    ])
+    expect(cells(checker)).toEqual(['Checkerleft', '2', '5.0s', '10', '30', '40', '20', '100', '—'])
+    expect(cells(all)).toEqual([
+      'All agents',
+      '4',
+      '1m 10s',
+      '1,010',
+      '3,030',
+      '40',
+      '220',
+      '4,300',
+      '$0.5000'
+    ])
+    expect(screen.getByText(/1 turn has no count/)).toBeVisible()
+
+    await user.click(table.getByRole('button', { name: 'Turns of Builder' }))
+    const rows = table.getAllByRole('row')
+    expect(cells(rows[2])).toEqual([
+      '1. Build the cart.',
+      '',
+      '1m 05s',
+      '1,000',
+      '3,000',
+      '0',
+      '200',
+      '4,200',
+      '$0.5000'
+    ])
+    // A turn that still runs has its counts when it ends.
+    expect(cells(rows[3])).toEqual(['2. Go on.', '', '…', '…', '…', '…', '…', '…', '—'])
+  })
+
   it('closes the session from the foot of the sidebar', async () => {
     const { onClose } = show()
 

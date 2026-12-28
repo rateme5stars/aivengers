@@ -3,7 +3,8 @@ import type { Located } from '../agents/agents'
 import { asList, asObject, asText } from '../agents/catalog/collect'
 import { JsonLines, type Rpc } from '../agents/json-lines'
 import type { Fence } from '../fence/rules'
-import type { AgentRoad, AgentToolsServer, Listener } from './agent'
+import { NeedsNewStart, type AgentRoad, type AgentToolsServer, type Listener } from './agent'
+import { codexUsage } from './usage'
 
 // Codex is reached through its app server, `codex app-server`: JSON-RPC over
 // its standard input and output. A conversation is a thread; each message
@@ -216,6 +217,12 @@ export async function openCodex(
         }
         break
       }
+      case 'thread/tokenUsage/updated': {
+        // One for each request to the model: a turn is their sum.
+        const usage = codexUsage(given)
+        if (usage !== undefined && turn !== undefined) listen.usage?.(usage)
+        break
+      }
       case 'turn/completed': {
         const ending = turn
         turn = undefined
@@ -310,7 +317,7 @@ export async function openCodex(
       async changeSetting(change) {
         // The permission profile is set when the conversation starts.
         if (change.mode !== now.mode) {
-          throw new Error('Codex takes another mode only in a new session.')
+          throw new NeedsNewStart('Codex takes another mode only in a new session.')
         }
         // The model and the effort go with the next turn.
         now = { ...change }

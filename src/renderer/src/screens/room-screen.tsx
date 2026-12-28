@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ClipboardList, History, MessagesSquare, SquareTerminal } from 'lucide-react'
+import { ClipboardList, Gauge, History, MessagesSquare, SquareTerminal } from 'lucide-react'
 import { toast } from 'sonner'
 import type { AgentCatalog, RoomAgent, RoomState, Session, TerminalInfo } from '@shared/api'
 import { AgentChat } from '@/components/session/agent-chat'
@@ -11,6 +11,7 @@ import { PermissionDialog } from '@/components/session/permission-dialog'
 import { Room } from '@/components/session/room'
 import { SessionSidebar } from '@/components/session/session-sidebar'
 import { TerminalPanel } from '@/components/session/terminal-panel'
+import { UsagePanel } from '@/components/session/usage-panel'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { useCatalogs } from '@/hooks/use-catalogs'
 import { errorText } from '@/lib/errors'
@@ -23,6 +24,7 @@ const ROOM_TAB = ' room'
 const WHITEBOARD_TAB = ' whiteboard'
 const TERMINAL_TAB = ' terminal'
 const HISTORY_TAB = ' history'
+const USAGE_TAB = ' usage'
 
 const EMPTY_ROOM: RoomState = { entries: [], notes: [], agents: [] }
 
@@ -181,6 +183,12 @@ export function RoomScreen({
               tooltip: 'History',
               icon: History,
               ...(gone.length === 0 ? {} : { badge: gone.length })
+            },
+            {
+              key: USAGE_TAB,
+              label: 'Usage',
+              tooltip: 'Usage',
+              icon: Gauge
             }
           ]}
           agents={agents.filter((agent) => agent.presence !== 'left')}
@@ -218,6 +226,8 @@ export function RoomScreen({
             />
           ) : tab === HISTORY_TAB ? (
             <HistoryPanel agents={gone} entries={room.entries} snapshot={snapshot} />
+          ) : tab === USAGE_TAB ? (
+            <UsagePanel agents={agents} snapshot={snapshot} />
           ) : side === undefined ? (
             <Room
               entries={room.entries}

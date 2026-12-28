@@ -1,8 +1,23 @@
 import { createElement, useCallback, useEffect, useState } from 'react'
-import { ChevronRight, Folder, FolderLock, FolderOpen, ShieldAlert } from 'lucide-react'
+import {
+  ChevronRight,
+  Folder,
+  FolderLock,
+  FolderOpen,
+  FolderSearch,
+  ShieldAlert
+} from 'lucide-react'
 import type { ClosedPath, FenceState, FolderEntry } from '@shared/api'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle
+} from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -163,6 +178,14 @@ function Row({
  * them where it has a sandbox. Give it the project folder as its key:
  * another project is another tree.
  */
+/** What the button that opens the project folder says, as the system names its file manager. */
+const showFolderLabel = (platform?: string): string =>
+  platform === 'win32'
+    ? 'Show in Explorer'
+    : platform === 'darwin' || platform === undefined
+      ? 'Show in Finder'
+      : 'Show in folder'
+
 export function ProjectFiles({
   dir,
   onError = IGNORE_ERROR
@@ -253,6 +276,19 @@ export function ProjectFiles({
             </Badge>
           )}
         </CardTitle>
+        <CardAction>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              window.api.showProjectFolder(dir).catch((error) => onError(errorText(error)))
+            }
+          >
+            <FolderSearch data-icon="inline-start" />
+            {showFolderLabel(fence?.platform)}
+          </Button>
+        </CardAction>
         {/* Only a system that cannot hold the agents to the list needs words here. */}
         {fence?.enforced === false && (
           <CardDescription>
