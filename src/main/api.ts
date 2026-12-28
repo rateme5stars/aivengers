@@ -7,11 +7,13 @@ import {
   ROOM_CHANNEL,
   SNAPSHOT_CHANNEL,
   TERMINAL_CHANNEL,
+  type AgentSetting,
   type AgentView,
   type Api,
   type Note,
   type RoomState,
   type Session,
+  type SessionAgent,
   type SessionSnapshot,
   type TerminalEvent
 } from '../shared/api'
@@ -22,9 +24,10 @@ import { listFolder } from './folders'
 import { Free, type KeptRoom } from './modes/free/free'
 import type { SessionBrief } from './modes/mode'
 import { Orchestrator } from './orchestrator/orchestrator'
+import { Roster, type KeptRoster } from './roster/roster'
 import { forgetConversation } from './session/forget'
 import { LiveSession, roadOpener } from './session/live'
-import { startSession } from './session/start'
+import { checkNewAgent, startSession } from './session/start'
 import type { SessionStore } from './session/store'
 import { agentFolders, copyUploads, SHARED } from './session/uploads'
 import type { RecentProjects } from './projects'
@@ -56,16 +59,21 @@ function publishTerminal(session: string, terminal: string, event: TerminalEvent
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
+/** How long the CLI of an agent that left has to end before its conversation is deleted. */
+const FORGET_AFTER_MS = 1500
+
 /**
  * A session that runs. `run` is the side of the CLIs: what a CLI asks the
  * user, and the user's answer, go straight to it. `lead` is given `run`, and
  * all that is said to an agent goes through it. `room` is the mode: it says
- * what is said, and holds what the window shows of it. `terminals` are the
- * shells the user opened in the project folder: the user's own, not the agents'.
+ * what is said, and holds what the window shows of it. `roster` is who is in
+ * the session and where each stands. `terminals` are the shells the user
+ * opened in the project folder: the user's own, not the agents'.
  */
 interface Running {
   session: Session
   room: Free
+  roster: Roster
   run: LiveSession
   lead: Orchestrator
   terminals: Terminals
@@ -120,6 +128,55 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     }
   }
 
+  /** The room of a session as the window shows it: what was said, the notes, and each agent as it stands. */
+  function roomOf(live: Running): RoomState {
+    return {
+      ...live.room.roomState(),
+      agents: live.session.agents.map((agent) => {
+        const member = live.roster.readMember(agent.name)
+        return {
+          ...agent,
+          presence: member.presence,
+          ...(member.handedTo === undefined ? {} : { handedTo: member.handedTo })
+        }
+      })
+    }
+  }
+
+  /**
+   * Takes in an agent that comes while the session runs, with the files it
+   * alone is given: the session lists it, and its CLI opens with its first
+   * message. Returns every reason it cannot come; none when it did.
+   */
+  async function takeInAgent(live: Running, setting: AgentSetting): Promise<string[]> {
+    const { session } = live
+    const checked = await checkNewAgent(
+      setting,
+      session.agents.map((agent) => agent.name)
+    )
+    if ('problems' in checked) return checked.problems
+    let agent: SessionAgent = checked.agent
+    const names = [...session.agents.map((one) => one.name), agent.name]
+    const folder = store.uploadsFolderOf(session, agentFolders(names).at(-1)!)
+    try {
+      if (agent.files?.length) agent = { ...agent, files: await copyUploads(agent.files, folder) }
+    } catch (error) {
+      return [`The files could not be copied: ${errorMessage(error)}`]
+    }
+    // The session may have closed while the files were copied.
+    if (lives.get(session.id) !== live) return ['This session is not running any more.']
+    session.agents.push(agent)
+    live.run.addAgent(agent.name)
+    return []
+  }
+
+  /** Throws when an agent is in a turn: what changes where it stands waits for the end of it. */
+  function checkIdle(live: Running, agent: string, what: string): void {
+    if (live.lead.listAgentsInTurn().includes(agent)) {
+      throw new Error(`${agent} is in a turn: stop it, or wait for its end, before you ${what}.`)
+    }
+  }
+
   /** Copies the files the user gave, to every agent and to each one alone, into the session. */
   async function copyGiven(session: Session): Promise<Session> {
     const folders = ownFolders(session)
@@ -146,7 +203,8 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     session: Session,
     kept?: Record<string, AgentView>,
     keptNotes?: Note[],
-    keptRoom?: KeptRoom
+    keptRoom?: KeptRoom,
+    keptRoster?: KeptRoster
   ): Running {
     for (const [id, live] of [...lives]) {
       if (id === session.id || live.session.project.path === session.project.path) end(id)
@@ -159,15 +217,51 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         agents: snapshot.agents,
         ...(notes.length === 0 ? {} : { notes }),
         room: { entries },
+        roster: roster.keepRoster(),
         updatedAt: new Date().toISOString()
       })
     }
     const whiteboard = new Whiteboard(() => keep(run.snapshot()), keptNotes)
+    // Who is in the session, kept with it: an agent that left or rests is so after a restart.
+    let ready = false
+    const roster = new Roster(
+      session.agents.map((agent) => agent.name),
+      () => {
+        if (ready) keep(run.snapshot())
+      },
+      keptRoster
+    )
+    /** Ends the CLI of an agent that is out for good, and deletes the conversation it had there. */
+    const releaseAgent = (name: string): void => {
+      const agent = session.agents.find((one) => one.name === name)
+      if (agent === undefined || lives.get(session.id)?.run !== run) return
+      try {
+        run.closeAgentCli(name)
+      } catch {
+        // Its CLI is gone already, or the session closed.
+      }
+      const conversation = run.snapshot().agents[name]?.sessionId
+      if (conversation === undefined) return
+      // The CLI ends first: one that still runs may write its conversation again.
+      setTimeout(() => {
+        void forgetConversation(agent.brand, conversation, session.project.path).then(
+          () => {
+            if (lives.get(session.id)?.run === run) run.forgetAgentConversation(name)
+          },
+          // It stays in the CLI, and goes when the session is deleted.
+          () => undefined
+        )
+      }, FORGET_AFTER_MS)
+    }
     // The mode says what is said, to whom and when.
     const room: Free = new Free({
       agents: session.agents.map((agent) => agent.name),
       whiteboard,
       readAgentWork: (agent) => run.readAgentWork(agent),
+      roster,
+      readBrief: () => briefOf(session),
+      releaseAgent,
+      startedAt: session.startedAt,
       ...(keptRoom === undefined ? {} : { kept: keptRoom })
     })
     const run: LiveSession = new LiveSession(
@@ -188,10 +282,11 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     const live: Running = {
       session,
       room,
+      roster,
       run,
       lead: new Orchestrator(run, room, () => {
         // What an agent handed in, what was said: shown and kept.
-        publishRoom(session.id, room.roomState())
+        publishRoom(session.id, roomOf(live))
         keep(run.snapshot())
       }),
       terminals: new Terminals(session.project.path, openUserShell, (terminal, event) =>
@@ -199,6 +294,7 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       )
     }
     lives.set(session.id, live)
+    ready = true
     keep(run.snapshot())
     return live
   }
@@ -310,6 +406,47 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       begin(session).lead.sendStartMessages(briefOf(session))
       return { session }
     },
+    async addAgent(session, setting) {
+      const live = running(session)
+      const problems = await takeInAgent(live, setting)
+      if (problems.length > 0) return problems
+      live.lead.sendModeMessages(live.room.messagesAfterAddition(setting.name.trim()))
+      return []
+    },
+    async removeAgent(session, agent, handOverTo) {
+      const live = running(session)
+      checkIdle(live, agent, 'take it out')
+      live.lead.sendModeMessages(live.room.messagesAfterRemoval(agent, handOverTo))
+    },
+    async swapAgent(session, agent, next, handOver) {
+      const live = running(session)
+      checkIdle(live, agent, 'swap it')
+      // Checked before the new agent is taken in: a swap that cannot start changes nothing.
+      const presence = live.roster.readPresence(agent)
+      if (presence === undefined || presence === 'left' || presence === 'joining') {
+        throw new Error(`${agent} is not in the session.`)
+      }
+      if (live.roster.findLeave(agent) !== undefined) {
+        throw new Error(`${agent} is on its way out of the session already.`)
+      }
+      const problems = await takeInAgent(live, next)
+      if (problems.length > 0) return problems
+      checkIdle(live, agent, 'swap it')
+      live.lead.sendModeMessages(live.room.messagesAfterSwap(agent, next.name.trim(), handOver))
+      return []
+    },
+    async startAgentBreak(session, agent) {
+      const live = running(session)
+      checkIdle(live, agent, 'put it on a break')
+      const messages = live.room.messagesAfterBreakStart(agent)
+      // Its CLI ends and keeps the conversation: the message that calls it back opens it again.
+      live.run.closeAgentCli(agent)
+      live.lead.sendModeMessages(messages)
+    },
+    async handOverWork(session, from, to) {
+      const live = running(session)
+      live.lead.sendModeMessages(live.room.messagesAfterHandover(from, to))
+    },
     stopAgent: (session, agent) => running(session).lead.stopAgentTurn(agent),
     async configureAgent(session, agent, change) {
       const live = running(session)
@@ -322,7 +459,10 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
     answerPermission: async (session, agent, id, allow) =>
       running(session).run.answerPermission(agent, id, allow),
     sessionSnapshot: async (session) => lives.get(session)?.run.snapshot() ?? null,
-    sessionRoom: async (session) => lives.get(session)?.room.roomState() ?? null,
+    async sessionRoom(session) {
+      const live = lives.get(session)
+      return live === undefined ? null : roomOf(live)
+    },
     async sendRoomMessage(session, agents, text) {
       const live = running(session)
       // An agent in a turn takes no message: the user is told before anything is said.
@@ -367,7 +507,9 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
         () => false
       )
       if (!there) throw new Error(`The folder of the project is not there: ${folder}`)
-      begin(saved.session, saved.agents, saved.notes, saved.room)
+      const live = begin(saved.session, saved.agents, saved.notes, saved.room, saved.roster)
+      // What was cut off when it closed: an agent on its way out, a swap half done.
+      live.lead.sendModeMessages(live.room.messagesAfterReopen())
       return saved.session
     },
     async renameSession(id, title) {

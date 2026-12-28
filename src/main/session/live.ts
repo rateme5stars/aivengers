@@ -5,6 +5,7 @@ import type {
   ClosedPath,
   PermissionAsk,
   Session,
+  SessionAgent,
   SessionSnapshot
 } from '../../shared/api'
 import { AGENTS, locateAgents } from '../agents/agents'
@@ -18,9 +19,6 @@ import { openAgy } from './agy'
 import { openClaude } from './claude'
 import { openCodex } from './codex'
 import { openGrok } from './grok'
-
-/** One agent of a session, with the product name of its CLI. */
-type SessionAgent = Session['agents'][number]
 
 /**
  * Opens the road to an agent in the folder of the project, or says why it
@@ -182,6 +180,11 @@ export interface TurnEnd {
   outcome: 'done' | 'failed' | 'stopped'
   /** Why it failed, in the words of the app or of the CLI. */
   error?: string
+  /**
+   * The CLI could not go on with the conversation the agent had, and started
+   * a new one in this turn: the agent remembers nothing of what came before.
+   */
+  newConversation?: boolean
 }
 
 /** What an agent is at, at one moment. */
@@ -192,6 +195,8 @@ export interface AgentWork {
   lastMessage: string
   /** All it wrote since that message: so far, while it works. */
   lastReply: string
+  /** Whether its CLI named a conversation to go on with: without one, its next turn starts a new one. */
+  hasConversation: boolean
 }
 
 /** One agent of a session that runs, for the one that talks to it. */
@@ -289,8 +294,47 @@ export class LiveSession {
     return {
       working: view.status === 'working',
       lastMessage: lastSent?.kind === 'sent' ? lastSent.text : '',
-      lastReply: this.readLastTurnReply(name)
+      lastReply: this.readLastTurnReply(name),
+      hasConversation: view.sessionId !== undefined
     }
+  }
+
+  /**
+   * Takes in an agent that comes while the session runs: the session lists
+   * it already. Its CLI opens with its first message.
+   */
+  addAgent(name: string): void {
+    const { model, effort, mode } = this.findAgent(name)
+    if (this.views[name] !== undefined) throw new Error(`${name} is in the session already.`)
+    this.views[name] = { status: 'waiting', activity: [], setting: { model, effort, mode } }
+    this.publishChange()
+  }
+
+  /**
+   * Ends the CLI of an agent that is in no turn: what it asked permission for
+   * goes with it. Its conversation is kept: its next message opens a CLI
+   * that goes on with it.
+   */
+  closeAgentCli(name: string): void {
+    this.findAgent(name)
+    if (this.views[name].status === 'working') {
+      throw new Error(`${name} is still working on its turn.`)
+    }
+    this.withdrawPermissions(name)
+    this.dropAgentRoad(name)
+  }
+
+  /**
+   * Forgets the conversation an agent has in its CLI: its next turn would
+   * start a new one. Returns the id the CLI gave it, when it gave one.
+   */
+  forgetAgentConversation(name: string): string | undefined {
+    this.findAgent(name)
+    const id = this.views[name].sessionId
+    if (id === undefined) return undefined
+    delete this.views[name].sessionId
+    this.publishChange()
+    return id
   }
 
   /** Tells the window of a change. */
@@ -421,6 +465,7 @@ export class LiveSession {
   /** One turn: the message goes, the agent works, and the turn ends, well or not. */
   private async runTurn(agent: SessionAgent, text: string): Promise<TurnEnd> {
     const { name } = agent
+    const conversation = this.views[name].sessionId
     let end: TurnEnd = { outcome: 'done' }
     try {
       const road = await this.openAgentRoad(agent)
@@ -443,6 +488,10 @@ export class LiveSession {
       this.addActivity(name, { kind: 'error', text: 'You stopped this turn.' })
     this.views[name].status = end.outcome === 'failed' ? 'failed' : 'waiting'
     this.addActivity(name, { kind: 'turn_end' })
+    // The CLI names another conversation than the one it was to go on with: it started anew.
+    if (conversation !== undefined && this.views[name].sessionId !== conversation) {
+      end = { ...end, newConversation: true }
+    }
     return end
   }
 

@@ -133,12 +133,14 @@ describe('Orchestrator', () => {
     expect(live.readAgentWork('Critic')).toEqual({
       working: true,
       lastMessage: 'Review the shop.',
-      lastReply: ''
+      lastReply: '',
+      hasConversation: false
     })
     expect(live.readAgentWork('Planner')).toEqual({
       working: false,
       lastMessage: '',
-      lastReply: ''
+      lastReply: '',
+      hasConversation: false
     })
     await finishTurn('Critic')
     expect(lead.listAgentsInTurn()).toEqual([])

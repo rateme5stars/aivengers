@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
-import { ClipboardList, MessagesSquare, SquareTerminal } from 'lucide-react'
+import { ClipboardList, History, MessagesSquare, SquareTerminal } from 'lucide-react'
 import { toast } from 'sonner'
-import type { AgentCatalog, RoomState, Session, TerminalInfo } from '@shared/api'
+import type { AgentCatalog, RoomAgent, RoomState, Session, TerminalInfo } from '@shared/api'
 import { AgentChat } from '@/components/session/agent-chat'
+import { AgentDialog } from '@/components/session/agent-dialog'
+import { RemoveDialog } from '@/components/session/remove-dialog'
+import { HistoryPanel } from '@/components/session/history-panel'
 import { NotesPanel } from '@/components/session/notes-panel'
 import { PermissionDialog } from '@/components/session/permission-dialog'
 import { Room } from '@/components/session/room'
@@ -19,8 +22,12 @@ const PANEL = 'mt-0 flex min-h-0 min-w-0 flex-1 flex-col'
 const ROOM_TAB = ' room'
 const WHITEBOARD_TAB = ' whiteboard'
 const TERMINAL_TAB = ' terminal'
+const HISTORY_TAB = ' history'
 
-const EMPTY_ROOM: RoomState = { entries: [], notes: [] }
+const EMPTY_ROOM: RoomState = { entries: [], notes: [], agents: [] }
+
+/** What the user is asked about an agent, in a dialog: to add one, to swap one or to remove one. */
+type Asked = { kind: 'add' } | { kind: 'swap'; agent: string } | { kind: 'remove'; agent: string }
 
 /**
  * A session: the room, where the user tells the agents what to do and
@@ -41,9 +48,19 @@ export function RoomScreen({
   shown?: boolean
 }): React.JSX.Element {
   const [snapshot, setSnapshot] = useState(() => initialSnapshot(session))
-  const catalogs = useCatalogs(first, session, snapshot)
   const [tab, setTab] = useState(ROOM_TAB)
   const [room, setRoom] = useState<RoomState>(EMPTY_ROOM)
+  const [asked, setAsked] = useState<Asked>()
+  /**
+   * Every agent that is or was in the session, as the room knows them now:
+   * agents come and leave while it runs. Before the room is read, those it
+   * started with.
+   */
+  const agents: RoomAgent[] =
+    room.agents.length > 0
+      ? room.agents
+      : session.agents.map((agent) => ({ ...agent, presence: 'present' }))
+  const catalogs = useCatalogs(first, { ...session, agents }, snapshot)
   /** The terminals the user opened in the session, and the one on screen. */
   const [terminals, setTerminals] = useState<TerminalInfo[]>([])
   const [terminal, setTerminal] = useState<string>()
@@ -122,7 +139,14 @@ export function RoomScreen({
     void window.api.closeSession(session.id).finally(onClose)
   }
 
-  const side = session.agents.find((agent) => agent.name === tab)
+  // An agent that left has no side of its own: all it did is in the history.
+  const gone = agents.filter((agent) => agent.presence === 'left')
+  const side = agents.find((agent) => agent.name === tab && agent.presence !== 'left')
+  const present = agents.filter((agent) => agent.presence === 'present')
+  const askedAgent =
+    asked === undefined || asked.kind === 'add'
+      ? undefined
+      : agents.find((agent) => agent.name === asked.agent)
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SidebarProvider
@@ -150,20 +174,31 @@ export function RoomScreen({
               tooltip: 'Terminal',
               icon: SquareTerminal,
               ...(terminals.length < 2 ? {} : { badge: terminals.length })
+            },
+            {
+              key: HISTORY_TAB,
+              label: 'History',
+              tooltip: 'History',
+              icon: History,
+              ...(gone.length === 0 ? {} : { badge: gone.length })
             }
           ]}
-          agents={session.agents}
+          agents={agents.filter((agent) => agent.presence !== 'left')}
           snapshot={snapshot}
           tab={tab}
           onTab={showTab}
           onClose={closeSession}
+          onAdd={() => setAsked({ kind: 'add' })}
+          onBreak={(agent) => runRequest(window.api.startAgentBreak(session.id, agent))}
+          onSwap={(agent) => setAsked({ kind: 'swap', agent })}
+          onRemove={(agent) => setAsked({ kind: 'remove', agent })}
         />
 
         <main className={PANEL}>
           {tab === WHITEBOARD_TAB ? (
             <NotesPanel
               notes={room.notes}
-              agents={session.agents}
+              agents={agents}
               onWrite={(text) =>
                 window.api.writeNote(session.id, text).catch((error) => {
                   toast.error(errorText(error))
@@ -181,20 +216,30 @@ export function RoomScreen({
               onOpen={openTerminal}
               onClose={closeTerminal}
             />
+          ) : tab === HISTORY_TAB ? (
+            <HistoryPanel agents={gone} entries={room.entries} snapshot={snapshot} />
           ) : side === undefined ? (
             <Room
               entries={room.entries}
-              agents={session.agents}
+              agents={agents}
               snapshot={snapshot}
-              onSend={(agents, text) =>
-                runRequest(window.api.sendRoomMessage(session.id, agents, text))
-              }
+              onSend={(to, text) => runRequest(window.api.sendRoomMessage(session.id, to, text))}
+              onHandOver={(from, to) => runRequest(window.api.handOverWork(session.id, from, to))}
             />
           ) : (
             <AgentChat
               key={side.name}
               agent={side}
-              view={snapshot.agents[side.name] ?? initialSnapshot(session).agents[side.name]}
+              view={
+                snapshot.agents[side.name] ?? {
+                  status: 'waiting',
+                  activity: [],
+                  setting: { model: side.model, effort: side.effort, mode: side.mode }
+                }
+              }
+              {...(side.presence === 'joining'
+                ? { closed: `${side.name} is not in the session yet.` }
+                : {})}
               catalog={catalogs[side.brand]}
               // What is said here is said in the room too: the agent is told it alone got it.
               onSay={(text) =>
@@ -211,11 +256,50 @@ export function RoomScreen({
 
       {shown && (
         <PermissionDialog
-          agents={session.agents}
+          agents={agents}
           snapshot={snapshot}
           onAnswer={(agent, id, allow) =>
             runRequest(window.api.answerPermission(session.id, agent, id, allow))
           }
+        />
+      )}
+
+      {asked?.kind === 'add' && (
+        <AgentDialog
+          title="Add an agent"
+          description="It joins the session now: it is told what the others were told at the start, and to read the whiteboard and the room. The others are told that it came."
+          submit="Add agent"
+          taken={agents.map((agent) => agent.name)}
+          onSubmit={(agent) => window.api.addAgent(session.id, agent)}
+          onClose={() => setAsked(undefined)}
+        />
+      )}
+      {asked?.kind === 'swap' && askedAgent !== undefined && (
+        <AgentDialog
+          title={`Swap ${askedAgent.name}`}
+          description={`A new agent takes the place of ${askedAgent.name}. ${askedAgent.name} leaves for good once the new one is in, and its conversation in its CLI is deleted; it stays when the new one cannot start.`}
+          submit="Swap"
+          taken={agents.map((agent) => agent.name)}
+          handOver={{
+            from: askedAgent.name,
+            note:
+              askedAgent.presence === 'present'
+                ? `${askedAgent.name} writes the handover in a last turn, before the new agent starts.`
+                : `${askedAgent.name} cannot write now: the new agent gets what the app kept of its work.`
+          }}
+          onSubmit={(agent, handOver) =>
+            window.api.swapAgent(session.id, askedAgent.name, agent, handOver)
+          }
+          onClose={() => setAsked(undefined)}
+        />
+      )}
+      {asked?.kind === 'remove' && askedAgent !== undefined && (
+        <RemoveDialog
+          agent={askedAgent.name}
+          others={present.map((agent) => agent.name).filter((name) => name !== askedAgent.name)}
+          canWrite={askedAgent.presence === 'present'}
+          onRemove={(to) => runRequest(window.api.removeAgent(session.id, askedAgent.name, to))}
+          onClose={() => setAsked(undefined)}
         />
       )}
     </div>

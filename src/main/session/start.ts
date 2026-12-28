@@ -1,6 +1,13 @@
 import { randomUUID } from 'crypto'
 import { stat } from 'fs/promises'
-import { MIN_AGENTS, type Session, type StartRequest, type StartResult } from '../../shared/api'
+import {
+  MIN_AGENTS,
+  type AgentSetting,
+  type Session,
+  type SessionAgent,
+  type StartRequest,
+  type StartResult
+} from '../../shared/api'
 import { AGENTS, locateAgents, type Located } from '../agents/agents'
 import { uploadProblems } from './uploads'
 
@@ -22,6 +29,42 @@ const folderThere = (path: string): Promise<boolean> =>
     (info) => info.isDirectory(),
     () => false
   )
+
+/**
+ * Checks an agent the user adds to a session that runs, as a start checks
+ * each of its agents: `taken` are the names used in the session, which no
+ * agent can have again. Gives the agent as the session lists it, or every
+ * reason it cannot come.
+ */
+export async function checkNewAgent(
+  setting: AgentSetting,
+  taken: string[],
+  locate: () => Promise<Map<string, Located | undefined>> = () => locateAgents()
+): Promise<{ agent: SessionAgent } | { problems: string[] }> {
+  const problems: string[] = []
+  const name = setting.name.trim()
+  if (name === '') problems.push('The agent has no name.')
+  else if (taken.some((one) => one.trim().toLowerCase() === name.toLowerCase())) {
+    problems.push(`The name “${name}” was used in this session: give the agent another.`)
+  }
+  problems.push(...(await uploadProblems(setting.files ?? [])))
+  const cli = AGENTS.find((one) => one.name === setting.brand)
+  if (cli === undefined) problems.push(`The app does not know the CLI "${setting.brand}".`)
+  else if ((await locate()).get(setting.brand) === undefined) {
+    problems.push(`${cli.title}: the “${cli.binary}” command is not installed.`)
+  }
+  if (problems.length > 0 || cli === undefined) return { problems }
+  const { context, files, ...rest } = setting
+  return {
+    agent: {
+      ...rest,
+      name,
+      ...(context?.trim() ? { context: context.trim() } : {}),
+      ...(files?.length ? { files } : {}),
+      title: cli.title
+    }
+  }
+}
 
 /**
  * Starts a session: checks again what the form saw, since the computer may

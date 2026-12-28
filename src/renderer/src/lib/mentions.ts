@@ -55,7 +55,11 @@ export function findMentions(message: string, names: string[]): Mention[] {
  *
  * No part when the message names nobody. Throws when a name has nothing after it.
  */
-export function splitByMentions(message: string, names: string[]): MessagePart[] {
+export function splitByMentions(
+  message: string,
+  names: string[],
+  everyone: string[] = names
+): MessagePart[] {
   const mentions = findMentions(message, [...names, ALL_NAME])
   if (mentions.length === 0) return []
   const lead = message.slice(0, mentions[0].at).trim()
@@ -75,7 +79,10 @@ export function splitByMentions(message: string, names: string[]): MessagePart[]
       throw new Error(`Write what ${who} should do after the name.`)
     }
     // Each agent gets the words once, also when it is named beside "@all".
-    const named = group.includes(ALL_NAME) ? names : names.filter((name) => group.includes(name))
+    // "@all" is `everyone`: an agent on a break is not of it, and gets the words when it is named.
+    const named = names.filter(
+      (name) => group.includes(name) || (group.includes(ALL_NAME) && everyone.includes(name))
+    )
     for (const name of named) own.set(name, [...(own.get(name) ?? []), text])
     group = []
   })

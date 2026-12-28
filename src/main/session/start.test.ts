@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { StartRequest } from '../../shared/api'
 import type { Located } from '../agents/agents'
-import { startSession, type StartPlace } from './start'
+import { checkNewAgent, startSession, type StartPlace } from './start'
 
 const REQUEST: StartRequest = {
   project: { name: 'my-site', path: '/work/my-site' },
@@ -155,6 +155,32 @@ describe('startSession', () => {
 
     expect(await startSession({ ...REQUEST, agents: [] }, place(['claude']))).toEqual({
       problems: ['Add an agent or more.']
+    })
+  })
+})
+
+describe('checkNewAgent', () => {
+  const NEW = { brand: 'agy', name: ' Helper ', model: 'fast', effort: '', mode: 'auto' }
+  const locate = async (): Promise<Map<string, Located | undefined>> => new Map([['agy', FOUND]])
+
+  it('gives the agent as the session lists it, with the product name of its CLI', async () => {
+    expect(await checkNewAgent({ ...NEW, context: ' You test. ' }, ['Planner'], locate)).toEqual({
+      agent: { ...NEW, name: 'Helper', context: 'You test.', title: 'Antigravity' }
+    })
+  })
+
+  it('refuses a name that was used in the session, whatever its case', async () => {
+    expect(await checkNewAgent(NEW, ['Planner', 'helper'], locate)).toEqual({
+      problems: ['The name “Helper” was used in this session: give the agent another.']
+    })
+  })
+
+  it('gives every reason at once: no name, a CLI that is not installed', async () => {
+    expect(await checkNewAgent({ ...NEW, name: ' ', brand: 'claude' }, [], locate)).toEqual({
+      problems: ['The agent has no name.', 'Claude Code: the “claude” command is not installed.']
+    })
+    expect(await checkNewAgent({ ...NEW, brand: 'nope' }, [], locate)).toEqual({
+      problems: ['The app does not know the CLI "nope".']
     })
   })
 })

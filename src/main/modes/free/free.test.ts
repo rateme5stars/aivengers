@@ -25,7 +25,10 @@ function open(names = BRIEF.agents.map((agent) => agent.name)): {
 } {
   const board = new Whiteboard()
   const work: Record<string, AgentWork> = Object.fromEntries(
-    names.map((name) => [name, { working: false, lastMessage: '', lastReply: '' }])
+    names.map((name) => [
+      name,
+      { working: false, lastMessage: '', lastReply: '', hasConversation: true }
+    ])
   )
   const room = new Free({
     agents: names,
@@ -108,10 +111,17 @@ describe('Free: the first message', () => {
     expect(only.text).toContain('You are the only agent of the session.')
     expect(only.text).not.toContain('one of')
     expect(only.text).not.toContain('what_you_doing')
+    // It has the tool that asks another all the same: it may get company later.
     expect(room.toolsFor('Builder').map((tool) => tool.name)).toEqual([
+      'what_you_doing',
       'read_whiteboard',
-      'write_note'
+      'write_note',
+      'read_room'
     ])
+    expect(callTool(room, 'Builder', 'what_you_doing', { agent: 'Checker' })).toEqual({
+      text: 'You are the only agent of the session now: there is nobody to ask.',
+      failed: true
+    })
   })
 
   it('names one other agent in the singular', () => {
@@ -139,7 +149,13 @@ describe('Free: what the user says in the room', () => {
     expect(some[1].text).toBe('[From the user, to you and Builder]\n\nReview it.')
     expect(one.text).toBe('[From the user, to you only]\n\nWait.')
     expect(room.roomState().entries).toEqual([
-      { kind: 'user', to: ['Builder', 'Checker', 'Helper'], text: 'Add a test.', time: TIME },
+      {
+        kind: 'user',
+        to: ['Builder', 'Checker', 'Helper'],
+        text: 'Add a test.',
+        time: TIME,
+        everyone: true
+      },
       { kind: 'user', to: ['Builder', 'Checker'], text: 'Review it.', time: TIME },
       { kind: 'user', to: ['Helper'], text: 'Wait.', time: TIME }
     ])
@@ -259,7 +275,12 @@ describe('Free: what_you_doing', () => {
 
   it('does not ask an agent that is in a turn: it shows what the app sees of its work', () => {
     const { room, work, sent } = open()
-    work.Checker = { working: true, lastMessage: 'Review a.ts', lastReply: 'Reading a.ts' }
+    work.Checker = {
+      working: true,
+      lastMessage: 'Review a.ts',
+      lastReply: 'Reading a.ts',
+      hasConversation: true
+    }
 
     const answer = callTool(room, 'Builder', 'what_you_doing', ASK)
 
@@ -284,7 +305,12 @@ describe('Free: what_you_doing', () => {
 
   it('cuts what is too long to show', async () => {
     const { room, work } = open()
-    work.Checker = { working: true, lastMessage: 'x'.repeat(MAX_SHOWN_LENGTH + 5), lastReply: '' }
+    work.Checker = {
+      working: true,
+      lastMessage: 'x'.repeat(MAX_SHOWN_LENGTH + 5),
+      lastReply: '',
+      hasConversation: true
+    }
 
     const { text } = callTool(room, 'Builder', 'what_you_doing', ASK)
 

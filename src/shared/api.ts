@@ -120,6 +120,26 @@ export interface AgentSetting {
   files?: string[]
 }
 
+/** One agent of a session, with the product name of its CLI. */
+export type SessionAgent = AgentSetting & { title: string }
+
+/**
+ * Where an agent stands in a session. `present`: it takes messages.
+ * `joining`: it takes the place of another agent and is not in before its
+ * first turn is done. `break`: the user put it on a break; it comes back
+ * with the next message the user sends it by name. `away`: its last turn
+ * failed; it comes back with its next turn that does not fail. `left`: it
+ * is out for good, and its name is never used again in the session.
+ */
+export type Presence = 'present' | 'joining' | 'break' | 'away' | 'left'
+
+/** An agent of a session as the room knows it now. */
+export interface RoomAgent extends SessionAgent {
+  presence: Presence
+  /** The agent its work was handed over to, while it is away. */
+  handedTo?: string
+}
+
 /** What can change of an agent while the session runs. */
 export type AgentChange = Pick<AgentSetting, 'model' | 'effort' | 'mode'>
 
@@ -145,8 +165,11 @@ export interface Session {
   mode: 'free'
   /** The name the user gave it. */
   title?: string
-  /** Each with the product name of its CLI. */
-  agents: (AgentSetting & { title: string })[]
+  /**
+   * Every agent that is or was in it, in the order they came, each with the
+   * product name of its CLI. An agent that left stays in the list.
+   */
+  agents: SessionAgent[]
   /** What every agent was told when it started. */
   context?: string
   /** The files every agent got when it started: their names in the session's own copy. */
@@ -247,20 +270,24 @@ export const USER_NAME = 'You'
 
 /** One thing said in the room of a session. */
 export type RoomEntry =
-  /** What the user told agents, with the names of those that got it. */
-  | { kind: 'user'; to: string[]; text: string; time: string }
+  /** What the user told agents, with the names of those that got it; `everyone` when all in the session did. */
+  | { kind: 'user'; to: string[]; text: string; time: string; everyone?: boolean }
   /** All an agent wrote in a turn that ended. */
   | { kind: 'agent'; by: string; text: string; time: string }
   /** What one agent asked another while it worked; the answer is what the other wrote next. */
   | { kind: 'question'; by: string; to: string; text: string; time: string }
   /** A turn of an agent that failed, with why. */
   | { kind: 'failed'; by: string; text: string; time: string }
+  /** What happened to the agents of the session: one came, left, rests, took work over. */
+  | { kind: 'event'; text: string; time: string; failed?: boolean }
 
 /** The room of a session: what was said in it, and what waits for the user. */
 export interface RoomState {
   entries: RoomEntry[]
   /** The notes on the whiteboard, the oldest first. */
   notes: Note[]
+  /** Every agent that is or was in the session, with where it stands now. */
+  agents: RoomAgent[]
 }
 
 /** A terminal of a session: a shell of the user in the project folder. */
@@ -337,6 +364,36 @@ export interface Api {
    * project that runs ends first: one project runs one session at a time.
    */
   startSession(request: StartRequest): Promise<StartResult>
+  /**
+   * Adds an agent to a running session: it is told of the session, and the
+   * others of it. Returns every reason it cannot be added; none when it was.
+   */
+  addAgent(session: string, agent: AgentSetting): Promise<string[]>
+  /**
+   * Takes an agent out of a running session for good: its conversation in its
+   * CLI is deleted. With `handOverTo`, that agent goes on with its work: the
+   * agent that leaves writes the handover first, when its CLI can.
+   */
+  removeAgent(session: string, agent: string, handOverTo?: string): Promise<void>
+  /**
+   * Puts a new agent in the place of one of a running session, with its work
+   * when `handOver`. The old one leaves once the new one is in; it stays when
+   * the new one could not start. Returns every reason the swap cannot start.
+   */
+  swapAgent(
+    session: string,
+    agent: string,
+    next: AgentSetting,
+    handOver: boolean
+  ): Promise<string[]>
+  /**
+   * Puts an agent on a break: its CLI stops and keeps its conversation. It
+   * gets no message until the user sends it one by name, and is then told
+   * what it missed.
+   */
+  startAgentBreak(session: string, agent: string): Promise<void>
+  /** Hands the work of an agent whose turn failed over to another agent of the session. */
+  handOverWork(session: string, from: string, to: string): Promise<void>
   /** Stops the turn an agent of a running session is in. */
   stopAgent(session: string, agent: string): Promise<void>
   /** Changes the model, effort or mode of an agent; its next turn runs with them. */
@@ -409,6 +466,11 @@ const METHODS: Record<keyof Api, true> = {
   readCatalog: true,
   pickFiles: true,
   startSession: true,
+  addAgent: true,
+  removeAgent: true,
+  swapAgent: true,
+  startAgentBreak: true,
+  handOverWork: true,
   stopAgent: true,
   configureAgent: true,
   answerPermission: true,

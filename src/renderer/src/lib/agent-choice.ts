@@ -80,12 +80,33 @@ export interface FormAgent {
 /** The key of a name: names that differ only in case or spaces are the same name. */
 const nameKey = (name: string): string => name.trim().toLowerCase()
 
-/** The first free name "<title> <number>", from 1: "Claude Code 1", "Claude Code 2"… */
-export function nextName(agents: FormAgent[], title: string): string {
-  const taken = new Set(agents.map((agent) => nameKey(agent.name)))
+/** The first name "<title> <number>", from 1, that is none of `taken`: "Claude Code 1", "Claude Code 2"… */
+export function nextFreeName(taken: string[], title: string): string {
+  const keys = new Set(taken.map(nameKey))
   let number = 1
-  while (taken.has(nameKey(`${title} ${number}`))) number += 1
+  while (keys.has(nameKey(`${title} ${number}`))) number += 1
   return `${title} ${number}`
+}
+
+/** The first free name "<title> <number>" among the agents of the form. */
+export function nextName(agents: FormAgent[], title: string): string {
+  return nextFreeName(
+    agents.map((agent) => agent.name),
+    title
+  )
+}
+
+/**
+ * What is wrong with the name of an agent that comes into a session that
+ * runs, or undefined when nothing is: `taken` are the names of every agent
+ * that is or was in it.
+ */
+export function newNameProblem(taken: string[], name: string): string | undefined {
+  if (name.trim() === '') return 'Give it a name.'
+  if (taken.some((one) => nameKey(one) === nameKey(name))) {
+    return 'This name was used in this session: give it another.'
+  }
+  return undefined
 }
 
 /** What is wrong with the name of an agent, or undefined when nothing is. */

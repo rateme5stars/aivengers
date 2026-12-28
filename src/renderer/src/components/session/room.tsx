@@ -1,9 +1,16 @@
-import { CircleAlert } from 'lucide-react'
+import { CircleAlert, Forward } from 'lucide-react'
 import { toast } from 'sonner'
-import type { RoomEntry, Session, SessionSnapshot } from '@shared/api'
+import type { RoomAgent, RoomEntry, SessionSnapshot } from '@shared/api'
 import { AgentLogo } from '@/components/agent-logo'
 import { Markdown } from '@/components/markdown'
 import { Composer } from '@/components/session/composer'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { useStickToBottom } from '@/hooks/use-stick-to-bottom'
 import { agentColor } from '@/lib/agents'
 import { errorText } from '@/lib/errors'
@@ -28,15 +35,31 @@ export function Room({
   entries,
   agents,
   snapshot,
-  onSend
+  onSend,
+  onHandOver
 }: {
   entries: RoomEntry[]
-  agents: Session['agents']
+  /** Every agent that is or was in the session, each as it stands now. */
+  agents: RoomAgent[]
   snapshot: SessionSnapshot
   /** Tells agents something, by their names. */
   onSend: (agents: string[], text: string) => void
+  /** Hands the work of an agent whose turn failed over to another. */
+  onHandOver: (from: string, to: string) => void
 }): React.JSX.Element {
-  const names = agents.map((agent) => agent.name)
+  // Those that can be told something: an agent that left, or is not in yet, cannot.
+  const inSession = agents.filter((agent) => ['present', 'away', 'break'].includes(agent.presence))
+  const names = inSession.map((agent) => agent.name)
+  // A message for everyone leaves out the agents on a break: one comes back when it is named.
+  const everyone = inSession
+    .filter((agent) => agent.presence !== 'break')
+    .map((agent) => agent.name)
+  const present = agents.filter((agent) => agent.presence === 'present').map((agent) => agent.name)
+  /** The last turn of each agent that failed, by the place of its entry: its work can be handed over there. */
+  const lastFailed = new Map<string, number>()
+  entries.forEach((entry, index) => {
+    if (entry.kind === 'failed') lastFailed.set(entry.by, index)
+  })
   const [listRef, onListScroll] = useStickToBottom<HTMLDivElement>(entries.length)
   const brandOf = (name: string): string | undefined =>
     agents.find((agent) => agent.name === name)?.brand
@@ -50,12 +73,16 @@ export function Room({
   function sendMessage(message: string): boolean {
     let parts: MessagePart[]
     try {
-      parts = splitByMentions(message, names)
+      parts = splitByMentions(message, names, everyone)
     } catch (error) {
       toast.error(errorText(error))
       return false
     }
-    if (parts.length === 0) parts = [{ to: names, text: message }]
+    if (parts.length === 0) parts = [{ to: everyone, text: message }]
+    if (parts.every((part) => part.to.length === 0)) {
+      toast.error('Every agent is on a break: name the one you call back with @.')
+      return false
+    }
     const to = parts.flatMap((part) => part.to)
     const busy = to.filter(isWorking)
     if (busy.length > 0) {
@@ -85,7 +112,28 @@ export function Room({
         )}
         <ol className="flex flex-col gap-3">
           {entries.map((entry, index) => {
+            if (entry.kind === 'event') {
+              // What happened to the agents: a line across the room, and no bubble.
+              return (
+                <li
+                  key={index}
+                  className={cn(
+                    'flex items-center justify-center gap-2 self-center text-center text-xs',
+                    entry.failed ? 'text-destructive' : 'text-muted-foreground'
+                  )}
+                >
+                  {entry.failed && <CircleAlert className="size-3.5 shrink-0" />}
+                  <span className="wrap-anywhere">{entry.text}</span>
+                  <time dateTime={entry.time}>{clockTime(entry.time)}</time>
+                </li>
+              )
+            }
             const brand = entry.kind === 'user' ? undefined : brandOf(entry.by)
+            const failedAgent =
+              entry.kind === 'failed' && lastFailed.get(entry.by) === index
+                ? agents.find((agent) => agent.name === entry.by)
+                : undefined
+            const takers = present.filter((name) => name !== failedAgent?.name)
             return (
               <li
                 key={index}
@@ -117,7 +165,10 @@ export function Room({
                   </span>
                   {entry.kind === 'user' && (
                     <span>
-                      to {entry.to.length === names.length ? 'every agent' : listNames(entry.to)}
+                      to{' '}
+                      {(entry.everyone ?? entry.to.length === agents.length)
+                        ? 'every agent'
+                        : listNames(entry.to)}
                     </span>
                   )}
                   {/* What an agent asked another while it worked; the answer is the next of the other. */}
@@ -126,10 +177,40 @@ export function Room({
                   <time dateTime={entry.time}>{clockTime(entry.time)}</time>
                 </div>
                 {entry.kind === 'failed' ? (
-                  <p className="flex items-start gap-2 text-destructive">
-                    <CircleAlert className="mt-0.5 size-4 shrink-0" />
-                    <span className="wrap-anywhere">{entry.text}</span>
-                  </p>
+                  <>
+                    <p className="flex items-start gap-2 text-destructive">
+                      <CircleAlert className="mt-0.5 size-4 shrink-0" />
+                      <span className="wrap-anywhere">{entry.text}</span>
+                    </p>
+                    {/* While it is away, another agent can go on with its work. */}
+                    {failedAgent?.presence === 'away' &&
+                      (failedAgent.handedTo !== undefined ? (
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          Its work was handed over to {failedAgent.handedTo}.
+                        </p>
+                      ) : (
+                        takers.length > 0 && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button type="button" variant="outline" size="sm" className="mt-2">
+                                <Forward data-icon="inline-start" />
+                                Hand its work over to…
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="start">
+                              {takers.map((name) => (
+                                <DropdownMenuItem
+                                  key={name}
+                                  onSelect={() => onHandOver(entry.by, name)}
+                                >
+                                  {name}
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )
+                      ))}
+                  </>
                 ) : entry.kind !== 'agent' ? (
                   <p className="break-words whitespace-pre-wrap">{entry.text}</p>
                 ) : (
@@ -150,7 +231,7 @@ export function Room({
         }
         onSend={sendMessage}
         // Nobody to name when one agent is alone.
-        {...(agents.length > 1 ? { mentions: [{ name: ALL_NAME }, ...agents] } : {})}
+        {...(inSession.length > 1 ? { mentions: [{ name: ALL_NAME }, ...inSession] } : {})}
       />
     </div>
   )

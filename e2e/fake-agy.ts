@@ -182,6 +182,24 @@ function acp(): void {
 
   async function prompt(message: string, end: (stopReason: string) => void): Promise<void> {
     turns += 1
+    const whole = message
+    // What it is handed over or told of the session holds the words of others: it only reads them.
+    if (/^\[Work handed over from /.test(whole)) {
+      say('I take ', 'the work over.')
+      return end('end_turn')
+    }
+    if (/^\[You leave the session\]/.test(whole)) {
+      say('My handover: ', 'the tea list is half done.')
+      return end('end_turn')
+    }
+    if (/^\[News of the session\]/.test(whole)) {
+      say('I read ', 'the news.')
+      return end('end_turn')
+    }
+    // What the app tells an agent that comes back stands before the words of the user: it does those.
+    const from = whole.lastIndexOf('[From the user')
+    if (/^\[You are back /.test(whole)) note(`back ${whole.split('\n')[0]}`)
+    message = from > 0 ? whole.slice(from) : whole
     // The turn ends only when the app stops it: `session/cancel` ends it.
     if (/slow/i.test(message)) return
     if (/crash now/i.test(message)) return crash()
@@ -238,7 +256,7 @@ function acp(): void {
       } else {
         say('Refused: ', 'I made nothing.')
       }
-    } else if (/^\[Question of /.test(message)) {
+    } else if (/^\[Question of /.test(whole)) {
       // Another agent asks while it works: the whole reply goes back to it.
       say('Only ', 'a.txt.')
     } else if (/^look at the whiteboard$/im.test(message)) {
@@ -282,7 +300,7 @@ function acp(): void {
     } else if (resumed && turns === 1) {
       say('I go on with ', 'our conversation.')
     } else if (turns === 1) {
-      readGiven(message)
+      readGiven(whole)
       say('Hello, ', 'I read your brief.')
     } else {
       say('I read ', 'your message.')

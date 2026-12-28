@@ -4,6 +4,17 @@ import { findMentionBefore, findOpenMention, splitByMentions } from './mentions'
 const NAMES = ['Claude Code 1', 'Codex 1', 'Codex 10']
 
 describe('splitByMentions', () => {
+  it('leaves out of "@all" an agent that is not of everyone, unless it is named', () => {
+    const names = ['A', 'B', 'C']
+    expect(splitByMentions('@all go', names, ['A', 'B'])).toEqual([{ to: ['A', 'B'], text: 'go' }])
+    expect(splitByMentions('@all @C go', names, ['A', 'B'])).toEqual([
+      { to: ['A', 'B', 'C'], text: 'go' }
+    ])
+    expect(splitByMentions('@C come back', names, ['A', 'B'])).toEqual([
+      { to: ['C'], text: 'come back' }
+    ])
+  })
+
   it('gives no part when the message names nobody', () => {
     expect(splitByMentions('Fix the test', NAMES)).toEqual([])
     expect(splitByMentions('@Nobody fix it', NAMES)).toEqual([])

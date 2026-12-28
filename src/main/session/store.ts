@@ -11,6 +11,7 @@ import type {
   Session,
   SessionInfo
 } from '../../shared/api'
+import type { KeptRoster } from '../roster/roster'
 import { agentFolders } from './uploads'
 
 // Where the sessions are kept: in the app's own data folder, a folder for each
@@ -38,6 +39,8 @@ export interface Saved {
   notes?: Note[]
   /** The room: what was said in it. */
   room?: Pick<RoomState, 'entries'>
+  /** Where each agent stands, and what waits for those that are not there; absent in a session kept before. */
+  roster?: KeptRoster
   updatedAt: string
 }
 
@@ -71,6 +74,7 @@ const AGENTS_DIR = 'agents'
 interface Head {
   session: Session
   agents: Record<string, Omit<AgentView, 'activity'>>
+  roster?: KeptRoster
   updatedAt: string
 }
 
@@ -145,7 +149,12 @@ export class SessionStore {
     const known = this.written.get(key)
     const next: Written = { room: 0, agents: {}, notes: JSON.stringify(saved.notes ?? []) }
     next.room = writeLines(join(folder, ROOM_FILE), saved.room?.entries ?? [], known?.room)
-    const head: Head = { session: saved.session, agents: {}, updatedAt: saved.updatedAt }
+    const head: Head = {
+      session: saved.session,
+      agents: {},
+      ...(saved.roster === undefined ? {} : { roster: saved.roster }),
+      updatedAt: saved.updatedAt
+    }
     const files = activityFiles(saved.session)
     for (const [name, { activity, ...view }] of Object.entries(saved.agents)) {
       head.agents[name] = view
@@ -290,6 +299,7 @@ export class SessionStore {
       agents,
       ...(notes.length === 0 ? {} : { notes }),
       ...(room.entries.length === 0 ? {} : { room: { entries: room.entries } }),
+      ...(head.roster === undefined ? {} : { roster: head.roster }),
       updatedAt: head.updatedAt
     }
   }

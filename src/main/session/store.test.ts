@@ -296,6 +296,22 @@ describe('SessionStore', () => {
       expect(await new SessionStore(dir()).readSession(ID_1)).toEqual(grown(4, 1))
     })
 
+    it('keeps the roster with the session, and gives it back', async () => {
+      const store = new SessionStore(dir())
+      const one = grown(1, 1)
+      one.roster = {
+        members: { Planner: { presence: 'break', since: 't', missed: ['a line'] } },
+        handovers: [
+          { id: 1, from: 'Planner', to: 'Critic', reason: 'away', body: 'w', received: false }
+        ],
+        leaves: []
+      }
+      store.saveSession(one)
+      store.writePending()
+
+      expect((await new SessionStore(dir()).readSession(ID_1))?.roster).toEqual(one.roster)
+    })
+
     it('writes the notes again only when they change', async () => {
       const store = new SessionStore(dir())
       store.saveSession(grown(1, 0, ['Use pnpm']))

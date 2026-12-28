@@ -1,6 +1,23 @@
-import { LoaderCircle, Square, type LucideIcon } from 'lucide-react'
-import type { Session, SessionSnapshot } from '@shared/api'
+import {
+  ArrowLeftRight,
+  Coffee,
+  Ellipsis,
+  LoaderCircle,
+  Plus,
+  Square,
+  UserMinus,
+  type LucideIcon
+} from 'lucide-react'
+import type { RoomAgent, SessionSnapshot } from '@shared/api'
 import { AgentLogo } from '@/components/agent-logo'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import {
   Sidebar,
   SidebarContent,
@@ -8,6 +25,7 @@ import {
   SidebarGroup,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -37,17 +55,30 @@ export function SessionSidebar({
   snapshot,
   tab,
   onTab,
-  onClose
+  onClose,
+  onAdd,
+  onBreak,
+  onSwap,
+  onRemove
 }: {
   views: SessionView[]
-  /** The agents that have a side, in their order. */
-  agents: Session['agents']
+  /** The agents of the session now, in their order, each as it stands; not those that left. */
+  agents: RoomAgent[]
   snapshot: SessionSnapshot
   /** The key of the view on screen, or the name of the agent whose side shows. */
   tab: string
   onTab: (tab: string) => void
   onClose: () => void
+  /** Opens the form that adds an agent to the session. */
+  onAdd: () => void
+  /** Puts an agent on a break. */
+  onBreak: (agent: string) => void
+  /** Opens the form that puts a new agent in the place of one. */
+  onSwap: (agent: string) => void
+  /** Asks before an agent is taken out for good. */
+  onRemove: (agent: string) => void
 }): React.JSX.Element {
+  const inSession = agents.length
   return (
     // The sidebar fills this row, under the status bar, and not the window.
     <Sidebar collapsible="icon" className="absolute h-full">
@@ -74,6 +105,15 @@ export function SessionSidebar({
               ))}
               {agents.map((agent) => {
                 const status = snapshot.agents[agent.name]?.status ?? 'waiting'
+                const working = status === 'working'
+                // Where it stands, when that says more than what its CLI does.
+                const standing =
+                  agent.presence === 'break'
+                    ? 'on a break'
+                    : agent.presence === 'joining' && !working
+                      ? 'joining'
+                      : status
+                const menu = agent.presence === 'present' || agent.presence === 'away'
                 return (
                   <SidebarMenuItem key={agent.name}>
                     <SidebarMenuButton
@@ -95,14 +135,67 @@ export function SessionSidebar({
                     <SidebarMenuBadge
                       className={cn(
                         'font-normal',
-                        status === 'failed' ? 'text-destructive' : 'text-muted-foreground'
+                        standing === 'failed' ? 'text-destructive' : 'text-muted-foreground',
+                        // Beside the button of its menu, when it has one.
+                        (menu || agent.presence === 'break') && 'right-7'
                       )}
                     >
-                      {status}
+                      {standing}
                     </SidebarMenuBadge>
+                    {(menu || agent.presence === 'break') && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <SidebarMenuAction aria-label={`Manage ${agent.name}`}>
+                            <Ellipsis />
+                          </SidebarMenuAction>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent side="right" align="start" className="w-56">
+                          {working && (
+                            <>
+                              <DropdownMenuLabel className="font-normal text-muted-foreground">
+                                {agent.name} is in a turn: stop it, or wait for its end.
+                              </DropdownMenuLabel>
+                              <DropdownMenuSeparator />
+                            </>
+                          )}
+                          {agent.presence === 'break' ? (
+                            <DropdownMenuLabel className="font-normal text-muted-foreground">
+                              It comes back with the next message you send it by name.
+                            </DropdownMenuLabel>
+                          ) : (
+                            <DropdownMenuItem
+                              disabled={working}
+                              onSelect={() => onBreak(agent.name)}
+                            >
+                              <Coffee />
+                              Take a break
+                            </DropdownMenuItem>
+                          )}
+                          <DropdownMenuItem disabled={working} onSelect={() => onSwap(agent.name)}>
+                            <ArrowLeftRight />
+                            Swap…
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            variant="destructive"
+                            // A session keeps one agent at least.
+                            disabled={working || inSession <= 1}
+                            onSelect={() => onRemove(agent.name)}
+                          >
+                            <UserMinus />
+                            Remove…
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
                   </SidebarMenuItem>
                 )
               })}
+              <SidebarMenuItem>
+                <SidebarMenuButton tooltip="Add agent" onClick={onAdd}>
+                  <Plus />
+                  <span>Add agent</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
             </SidebarMenu>
           </nav>
         </SidebarGroup>

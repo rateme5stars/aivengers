@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
@@ -79,7 +79,15 @@ const api = {
   configureAgent: vi.fn(async () => {}),
   answerPermission: vi.fn(async () => {}),
   readCatalog: vi.fn(async () => CATALOG),
-  closeSession: vi.fn(async () => {})
+  closeSession: vi.fn(async () => {}),
+  listAgents: vi.fn(async () => [
+    { name: 'codex', title: 'Codex', binary: 'codex', available: true }
+  ]),
+  addAgent: vi.fn(async (): Promise<string[]> => []),
+  removeAgent: vi.fn(async () => {}),
+  swapAgent: vi.fn(async (): Promise<string[]> => []),
+  startAgentBreak: vi.fn(async () => {}),
+  handOverWork: vi.fn(async () => {})
 }
 
 beforeEach(() => {
@@ -102,6 +110,7 @@ function show(shown: Session = session): { onClose: ReturnType<typeof vi.fn> } {
 const room = (more: Partial<RoomState> = {}): RoomState => ({
   entries: [],
   notes: [],
+  agents: [],
   ...more
 })
 
@@ -464,6 +473,268 @@ describe('RoomScreen', () => {
     await user.type(screen.getByRole('textbox', { name: 'Message to the room' }), '@Checker again')
     await user.keyboard('{Enter}')
     expect(api.sendRoomMessage).toHaveBeenCalledWith(session.id, ['Checker'], 'again')
+  })
+
+  /** The agents of the session as the room knows them, each where the test says. */
+  const standing = (
+    presences: Record<string, RoomState['agents'][number]['presence']>,
+    more: RoomState['agents'] = []
+  ): RoomState['agents'] => [
+    ...session.agents.map((one) => ({ ...one, presence: presences[one.name] ?? 'present' })),
+    ...more
+  ]
+  const sideLine = (name: string): HTMLElement =>
+    screen.getByRole('button', { name }).closest('li') as HTMLElement
+
+  it('says in the sidebar where each agent stands, and shows an agent that came later', () => {
+    show()
+    act(() =>
+      pushRoom(
+        session.id,
+        room({
+          agents: standing({ Builder: 'break', Checker: 'left' }, [
+            { ...agent('codex', 'Helper', 'Codex'), presence: 'present' }
+          ])
+        })
+      )
+    )
+
+    expect(sideLine('Builder')).toHaveTextContent('on a break')
+    expect(sideLine('Helper')).toHaveTextContent('waiting')
+    // An agent that left is not in the sidebar: the history counts it.
+    expect(screen.queryByRole('button', { name: 'Checker' })).toBeNull()
+    expect(sideLine('History')).toHaveTextContent('1')
+    expect(screen.getByRole('button', { name: 'Manage Helper' })).toBeInTheDocument()
+  })
+
+  it('keeps in the history what happened to the agents, and all an agent that left did', async () => {
+    const user = userEvent.setup()
+    show()
+    act(() => {
+      pushRoom(
+        session.id,
+        room({
+          agents: standing({ Checker: 'left' }),
+          entries: [
+            { kind: 'agent', by: 'Checker', text: 'Said in the room.', time: '' },
+            { kind: 'event', text: 'Checker left the session.', time: '' }
+          ]
+        })
+      )
+      push({
+        session: session.id,
+        version: version++,
+        agents: {
+          Builder: {
+            status: 'waiting',
+            activity: [],
+            setting: { model: 'm', effort: '', mode: '' }
+          },
+          Checker: {
+            status: 'waiting',
+            activity: [
+              { kind: 'sent', text: 'Hi' },
+              { kind: 'text', text: 'My last words.' },
+              { kind: 'turn_end' }
+            ],
+            setting: { model: 'm', effort: '', mode: '' }
+          }
+        }
+      })
+    })
+
+    await user.click(screen.getByRole('button', { name: 'History' }))
+    const events = within(screen.getByRole('log', { name: 'Events' }))
+    expect(events.getByText('Checker left the session.')).toBeVisible()
+    expect(events.queryByText('Said in the room.')).toBeNull()
+
+    await user.click(screen.getByRole('tab', { name: 'Checker' }))
+    expect(screen.getByText('My last words.')).toBeVisible()
+    expect(screen.getByText('Checker left the session: it takes no message.')).toBeVisible()
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('puts an agent on a break from its menu, and locks the menu while it is in a turn', async () => {
+    const user = userEvent.setup()
+    show()
+
+    await user.click(screen.getByRole('button', { name: 'Manage Checker' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Take a break' }))
+    expect(api.startAgentBreak).toHaveBeenCalledWith(session.id, 'Checker')
+
+    working('Builder')
+    await user.click(screen.getByRole('button', { name: 'Manage Builder' }))
+    for (const item of ['Take a break', 'Swap…', 'Remove…']) {
+      expect(screen.getByRole('menuitem', { name: item })).toHaveAttribute('data-disabled')
+    }
+    expect(screen.getByText('Builder is in a turn: stop it, or wait for its end.')).toBeVisible()
+  })
+
+  it('sends a message for everyone to the agents that do not rest, and calls one back by its name', async () => {
+    const user = userEvent.setup()
+    show()
+    act(() => pushRoom(session.id, room({ agents: standing({ Checker: 'break' }) })))
+    const field = screen.getByRole('textbox', { name: 'Message to the room' })
+
+    await user.type(field, 'Go on')
+    await user.keyboard('{Enter}')
+    expect(api.sendRoomMessage).toHaveBeenLastCalledWith(session.id, ['Builder'], 'Go on')
+    await user.type(field, '@all go')
+    await user.keyboard('{Enter}')
+    expect(api.sendRoomMessage).toHaveBeenLastCalledWith(session.id, ['Builder'], 'go')
+    await user.type(field, '@Checker come back')
+    await user.keyboard('{Enter}')
+    expect(api.sendRoomMessage).toHaveBeenLastCalledWith(session.id, ['Checker'], 'come back')
+  })
+
+  it('shows what happened to the agents in the room, and says "every agent" as the room kept it', () => {
+    show()
+    act(() =>
+      pushRoom(
+        session.id,
+        room({
+          agents: standing({ Checker: 'break' }),
+          entries: [
+            { kind: 'user', to: ['Builder'], text: 'Go on', time: '', everyone: true },
+            { kind: 'event', text: 'Checker is on a break.', time: '' },
+            {
+              kind: 'event',
+              text: 'Helper could not start: Builder stays.',
+              time: '',
+              failed: true
+            }
+          ]
+        })
+      )
+    )
+
+    const said = within(screen.getByRole('log', { name: 'Room' })).getAllByRole('listitem')
+    expect(said[0]).toHaveTextContent('to every agent')
+    expect(said[1]).toHaveTextContent('Checker is on a break.')
+    expect(said[2]).toHaveClass('text-destructive')
+  })
+
+  it('hands the work of an agent that is away over to another, from its last turn that failed', async () => {
+    const user = userEvent.setup()
+    show()
+    const entries: RoomState['entries'] = [
+      { kind: 'failed', by: 'Checker', text: 'First.', time: '' },
+      { kind: 'failed', by: 'Checker', text: 'Second.', time: '' }
+    ]
+    act(() => pushRoom(session.id, room({ agents: standing({ Checker: 'away' }), entries })))
+
+    // Only the last turn that failed offers it.
+    const offers = screen.getAllByRole('button', { name: 'Hand its work over to…' })
+    expect(offers).toHaveLength(1)
+    await user.click(offers[0])
+    await user.click(screen.getByRole('menuitem', { name: 'Builder' }))
+    expect(api.handOverWork).toHaveBeenCalledWith(session.id, 'Checker', 'Builder')
+
+    act(() =>
+      pushRoom(
+        session.id,
+        room({
+          agents: standing({ Checker: 'away' }).map((one) =>
+            one.name === 'Checker' ? { ...one, handedTo: 'Builder' } : one
+          ),
+          entries
+        })
+      )
+    )
+    expect(screen.queryByRole('button', { name: 'Hand its work over to…' })).toBeNull()
+    expect(screen.getByText('Its work was handed over to Builder.')).toBeVisible()
+  })
+
+  it('adds an agent with a name the session did not use, and says why it could not come', async () => {
+    const user = userEvent.setup()
+    show()
+
+    await user.click(screen.getByRole('button', { name: 'Add agent' }))
+    const form = within(screen.getByRole('dialog', { name: 'Add an agent' }))
+    await user.click(form.getByRole('combobox', { name: 'CLI' }))
+    await user.click(screen.getByRole('option', { name: 'Codex' }))
+    const name = await form.findByRole('textbox', { name: 'Name' })
+    expect(name).toHaveValue('Codex 1')
+    await user.clear(name)
+    await user.type(name, 'builder')
+    expect(form.getByText('This name was used in this session: give it another.')).toBeVisible()
+    expect(form.getByRole('button', { name: 'Add agent' })).toBeDisabled()
+    await user.clear(name)
+    await user.type(name, 'Helper')
+    await user.click(form.getByRole('combobox', { name: 'Model' }))
+    await user.click(screen.getByRole('option', { name: 'M' }))
+    await user.type(form.getByRole('textbox', { name: 'Private context' }), 'You test.')
+
+    api.addAgent.mockResolvedValueOnce(['The “codex” command is not installed.'])
+    await user.click(form.getByRole('button', { name: 'Add agent' }))
+    expect(await form.findByText('The “codex” command is not installed.')).toBeVisible()
+    await user.click(form.getByRole('button', { name: 'Add agent' }))
+
+    expect(api.addAgent).toHaveBeenLastCalledWith(session.id, {
+      brand: 'codex',
+      name: 'Helper',
+      model: 'm',
+      effort: '',
+      mode: '',
+      context: 'You test.'
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('swaps an agent for a new one, with its work or without', async () => {
+    const user = userEvent.setup()
+    show()
+
+    await user.click(screen.getByRole('button', { name: 'Manage Checker' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Swap…' }))
+    const form = within(screen.getByRole('dialog', { name: 'Swap Checker' }))
+    await user.click(form.getByRole('combobox', { name: 'CLI' }))
+    await user.click(screen.getByRole('option', { name: 'Codex' }))
+    await user.click(await form.findByRole('combobox', { name: 'Model' }))
+    await user.click(screen.getByRole('option', { name: 'M' }))
+    expect(
+      form.getByRole('checkbox', { name: 'Hand the work of Checker over to it' })
+    ).toBeChecked()
+    await user.click(form.getByRole('checkbox'))
+    await user.click(form.getByRole('button', { name: 'Swap' }))
+
+    expect(api.swapAgent).toHaveBeenCalledWith(
+      session.id,
+      'Checker',
+      { brand: 'codex', name: 'Codex 1', model: 'm', effort: '', mode: '' },
+      false
+    )
+  })
+
+  it('asks before it removes an agent, and to whom its work goes', async () => {
+    const user = userEvent.setup()
+    show()
+
+    await user.click(screen.getByRole('button', { name: 'Manage Checker' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Remove…' }))
+    let asks = within(screen.getByRole('dialog', { name: 'Remove Checker' }))
+    await user.click(asks.getByRole('button', { name: 'Remove' }))
+    expect(api.removeAgent).toHaveBeenLastCalledWith(session.id, 'Checker', undefined)
+
+    await user.click(screen.getByRole('button', { name: 'Manage Checker' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Remove…' }))
+    asks = within(screen.getByRole('dialog', { name: 'Remove Checker' }))
+    await user.click(asks.getByRole('combobox', { name: 'Hand its work over to' }))
+    await user.click(screen.getByRole('option', { name: 'Builder' }))
+    expect(
+      asks.getByText('Checker writes the handover for Builder in a last turn, then leaves.')
+    ).toBeVisible()
+    await user.click(asks.getByRole('button', { name: 'Remove' }))
+    expect(api.removeAgent).toHaveBeenLastCalledWith(session.id, 'Checker', 'Builder')
+  })
+
+  it('keeps the last agent of a session: it cannot be removed', async () => {
+    const user = userEvent.setup()
+    show({ ...session, agents: [session.agents[0]] })
+
+    await user.click(screen.getByRole('button', { name: 'Manage Builder' }))
+
+    expect(screen.getByRole('menuitem', { name: 'Remove…' })).toHaveAttribute('data-disabled')
   })
 
   it('closes the session from the foot of the sidebar', async () => {
