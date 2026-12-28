@@ -6,7 +6,14 @@ import { fenceNote, pathRuleText } from '../fence/explain'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { AppTools } from '../tools/server'
-import { fenceTools, LiveSession, withFirstNote, withGivenFolders, type Opener } from './live'
+import {
+  fenceTools,
+  LiveSession,
+  openToolsWithoutFence,
+  withFirstNote,
+  withGivenFolders,
+  type Opener
+} from './live'
 
 const SESSION: Session = {
   id: '5b1f0a52-3c4d-4e8f-9a1b-2c3d4e5f6a7b',
@@ -898,6 +905,32 @@ describe('the note of the fence', () => {
     expect(await said({ path: '.env' })).toBe(
       '/Users/ann/shop/.env: you can neither read nor write it. Closed: it holds secrets by its name.'
     )
+    await client.close()
+    endpoint.closeEndpoint()
+    tools.closeServer()
+  })
+
+  it('gives an agent without a fence the tools only it has, and rules that say nothing holds it', async () => {
+    const tools = new AppTools()
+    const endpoint = await openToolsWithoutFence('/Users/ann/shop', [{ path: 'keys' }], tools, [
+      {
+        name: 'read_room',
+        title: 'Read the room',
+        description: 'Reads the room.',
+        inputSchema: { type: 'object' },
+        call: async () => ({ text: 'The room is quiet.' })
+      }
+    ])
+    expect(endpoint.tools).toEqual(['rules', 'read_room'])
+    const client = new Client({ name: 'a-cli', version: '1' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url)))
+    const said = async (name: string, args: Record<string, string>): Promise<string> => {
+      const answer = await client.callTool({ name, arguments: args })
+      return (answer.content as { text: string }[])[0].text
+    }
+    expect(await said('rules', {})).toContain('runs you without a sandbox')
+    expect(await said('rules', { path: 'keys' })).toContain('to the agents: keys.')
+    expect(await said('read_room', {})).toBe('The room is quiet.')
     await client.close()
     endpoint.closeEndpoint()
     tools.closeServer()

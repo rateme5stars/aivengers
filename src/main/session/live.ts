@@ -11,7 +11,13 @@ import type {
 } from '../../shared/api'
 import { AGENTS, locateAgents } from '../agents/agents'
 import { posix } from 'path'
-import { fenceNote, fenceRules, pathRuleText } from '../fence/explain'
+import {
+  fenceNote,
+  fenceRules,
+  pathRuleText,
+  writeNoFenceNote,
+  writeNoFenceRules
+} from '../fence/explain'
 import { buildFence, thisMachine, NEEDS, sandboxTool } from '../fence/machine'
 import type { Fence } from '../fence/rules'
 import { appTools, type AgentTool, type AppTools, type ToolsEndpoint } from '../tools/server'
@@ -71,6 +77,20 @@ export function fenceTools(
   })
 }
 
+/**
+ * The app's tools for an agent no fence holds: the tools only it has, and
+ * rules that say so, with the paths the user closed and asks it to leave.
+ */
+export function openToolsWithoutFence(
+  project: string,
+  closed: ClosedPath[],
+  tools: AppTools = appTools,
+  more: AgentTool[] = []
+): Promise<ToolsEndpoint> {
+  const paths = closed.map((one) => one.path)
+  return tools.openEndpoint({ more, rules: () => writeNoFenceRules(project, paths) })
+}
+
 /** The fence, with `folders` opened to read: they hold the files the user gave the agent. */
 export function withGivenFolders(
   fence: Fence,
@@ -89,24 +109,34 @@ export function withGivenFolders(
  * the files the user gave the agent, which it reads. A new conversation
  * inside the fence starts with the note of the fence; one that goes on has
  * it already. `toolsOf` gives the tools only that agent has, beside the rules.
+ * Where `fenced` says no, for the user started the session so, or where the
+ * system has no sandbox, the CLI runs as in a terminal: it has the same
+ * tools, and its note and its rules say that nothing holds it.
  */
 export function roadOpener(
   closedOf: () => Promise<ClosedPath[]> = async () => [],
   givenOf: (agent: SessionAgent) => string[] = () => [],
-  toolsOf: (agent: SessionAgent) => AgentTool[] = () => []
+  toolsOf: (agent: SessionAgent) => AgentTool[] = () => [],
+  fenced: () => boolean = () => true
 ): Opener {
   return async (agent, cwd, listen, resume) => {
-    const { road, fence, tools } = await openAgentCli(
+    const { road, fence, closed, tools } = await openAgentCli(
       agent,
       cwd,
       listen,
       closedOf,
       givenOf,
       toolsOf,
+      fenced(),
       resume
     )
-    if (fence === undefined) return road
-    return withFirstNote(road, resume === undefined ? fenceNote() : undefined, tools?.closeEndpoint)
+    const note =
+      resume !== undefined
+        ? undefined
+        : fence === undefined
+          ? writeNoFenceNote(closed.map((one) => one.path))
+          : fenceNote()
+    return withFirstNote(road, note, tools.closeEndpoint)
   }
 }
 
@@ -118,8 +148,9 @@ async function openAgentCli(
   closedOf: () => Promise<ClosedPath[]>,
   givenOf: (agent: SessionAgent) => string[],
   toolsOf: (agent: SessionAgent) => AgentTool[],
+  fenced: boolean,
   resume?: string
-): Promise<{ road: AgentRoad; fence?: Fence; tools?: ToolsEndpoint }> {
+): Promise<{ road: AgentRoad; fence?: Fence; closed: ClosedPath[]; tools: ToolsEndpoint }> {
   const located = (await locateAgents()).get(agent.brand)
   if (located === undefined) {
     const binary = AGENTS.find((one) => one.name === agent.brand)?.binary ?? agent.brand
@@ -127,22 +158,21 @@ async function openAgentCli(
   }
   const needs = NEEDS[agent.brand]
   const given = givenOf(agent)
+  const closed = await closedOf()
   const fence =
-    needs === undefined || sandboxTool() === undefined
+    !fenced || needs === undefined || sandboxTool() === undefined
       ? undefined
-      : withGivenFolders(
-          buildFence(cwd, await closedOf(), needs, [located.file], located.env),
-          given
-        )
-  // Inside the fence, the agent can ask the app for its rules, and has the tools the mode gives it.
-  const tools = fence === undefined ? undefined : await fenceTools(fence, appTools, toolsOf(agent))
+      : withGivenFolders(buildFence(cwd, closed, needs, [located.file], located.env), given)
+  // With a fence or without, the agent can ask the app for its rules, and has the tools the mode gives it.
+  const tools =
+    fence === undefined
+      ? await openToolsWithoutFence(cwd, closed, appTools, toolsOf(agent))
+      : await fenceTools(fence, appTools, toolsOf(agent))
   const ways = {
     listen,
     ...(resume === undefined ? {} : { resume }),
     ...(fence === undefined ? {} : { fence }),
-    ...(tools === undefined
-      ? {}
-      : { tools: { name: tools.name, url: tools.url, tools: tools.tools } }),
+    tools: { name: tools.name, url: tools.url, tools: tools.tools },
     ...(given.length === 0 ? {} : { given })
   }
   const open = (): AgentRoad | Promise<AgentRoad> => {
@@ -163,10 +193,11 @@ async function openAgentCli(
     return {
       road: await open(),
       ...(fence === undefined ? {} : { fence }),
-      ...(tools === undefined ? {} : { tools })
+      closed,
+      tools
     }
   } catch (error) {
-    tools?.closeEndpoint()
+    tools.closeEndpoint()
     throw error
   }
 }

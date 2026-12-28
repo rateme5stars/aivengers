@@ -61,6 +61,7 @@ export function FileDrop({
   who,
   files,
   onChange,
+  beside,
   children
 }: {
   /** Who gets the files, as the user reads it: "every agent". */
@@ -68,6 +69,8 @@ export function FileDrop({
   /** Where each file is, in the order given. */
   files: string[]
   onChange: (files: string[]) => void
+  /** What stands at the right of the line of the button, when there is something. */
+  beside?: React.ReactNode
   /** The text field the files go with. */
   children: React.ReactNode
 }): React.JSX.Element {
@@ -139,6 +142,7 @@ export function FileDrop({
         <span className="text-xs text-muted-foreground">
           {over ? `Drop to attach for ${who}.` : 'Or drop files, pictures and documents here.'}
         </span>
+        {beside !== undefined && <div className="ml-auto">{beside}</div>}
       </div>
       {note !== undefined && (
         <p role="status" className="text-xs text-muted-foreground">

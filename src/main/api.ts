@@ -275,7 +275,9 @@ export function createApi(recent: RecentProjects, store: SessionStore): Api {
       roadOpener(
         () => recent.closedPaths(session.project.path),
         (agent) => givenTo(session, agent.name),
-        (agent) => room.toolsFor(agent.name)
+        (agent) => room.toolsFor(agent.name),
+        // Unless the user started the session without one.
+        () => session.unfenced !== true
       ),
       kept
     )

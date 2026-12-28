@@ -136,6 +136,7 @@ export async function startSession(
       project: request.project,
       mode: 'free',
       agents,
+      ...(request.unfenced === true ? { unfenced: true as const } : {}),
       // What every agent is told and given, when there is something.
       ...(request.context?.trim() ? { context: request.context.trim() } : {}),
       ...(request.files?.length ? { files: request.files } : {}),

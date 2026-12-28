@@ -8,6 +8,7 @@ import {
   type SessionInfo
 } from '@shared/api'
 import { AgentCards } from '@/components/agent-cards'
+import { FenceChoice } from '@/components/fence-choice'
 import { FileDrop } from '@/components/file-drop'
 import { ProjectFiles } from '@/components/project-files'
 import { SessionList } from '@/components/session-list'
@@ -108,6 +109,8 @@ export function ProjectScreen({
   /** What every agent is told when the session starts, and the files every agent gets. */
   const [shared, setShared] = useState('')
   const [files, setFiles] = useState<string[]>([])
+  /** Whether the user chose to start the session without a fence. */
+  const [unfenced, setUnfenced] = useState(false)
   /** While the main process checks a start. */
   const [busy, setBusy] = useState(false)
   /** Why the last start, opening or deletion failed, and which it was; null when none did. */
@@ -193,6 +196,7 @@ export function ProjectScreen({
         // What every agent is told and given, when there is something.
         ...(shared.trim() === '' ? {} : { context: shared }),
         ...(files.length === 0 ? {} : { files }),
+        ...(unfenced ? { unfenced: true } : {}),
         agents: agents.map(({ brand, name, choice, context, files }) => ({
           brand,
           name,
@@ -220,6 +224,7 @@ export function ProjectScreen({
     setAgents([])
     setShared('')
     setFiles([])
+    setUnfenced(false)
     setSetting(true)
   }
 
@@ -291,7 +296,12 @@ export function ProjectScreen({
             </CardHeader>
             <CardContent className="flex flex-col gap-2">
               <Label htmlFor={`${id}-shared`}>For every agent</Label>
-              <FileDrop who="every agent" files={files} onChange={setFiles}>
+              <FileDrop
+                who="every agent"
+                files={files}
+                onChange={setFiles}
+                beside={<FenceChoice unfenced={unfenced} onChange={setUnfenced} />}
+              >
                 <Textarea
                   id={`${id}-shared`}
                   className="max-h-80"

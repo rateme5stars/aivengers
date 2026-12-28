@@ -4,12 +4,14 @@ import {
   Ellipsis,
   LoaderCircle,
   Plus,
+  ShieldOff,
   Square,
   UserMinus,
   type LucideIcon
 } from 'lucide-react'
 import type { RoomAgent, SessionSnapshot } from '@shared/api'
 import { AgentLogo } from '@/components/agent-logo'
+import { Badge } from '@/components/ui/badge'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -57,6 +59,7 @@ export function SessionSidebar({
   agents,
   snapshot,
   tab,
+  unfenced = false,
   onTab,
   onClose,
   onAdd,
@@ -70,6 +73,8 @@ export function SessionSidebar({
   snapshot: SessionSnapshot
   /** The key of the view on screen, or the name of the agent whose side shows. */
   tab: string
+  /** Whether the user started the session without a fence: it shows for as long as the session does. */
+  unfenced?: boolean
   onTab: (tab: string) => void
   onClose: () => void
   /** Opens the form that adds an agent to the session. */
@@ -88,8 +93,18 @@ export function SessionSidebar({
   return (
     // The sidebar fills this row, under the status bar, and not the window.
     <Sidebar collapsible="icon" className="absolute h-full">
-      <SidebarHeader>
+      <SidebarHeader className="flex-row items-center justify-between group-data-[collapsible=icon]:flex-col">
         <SidebarTrigger aria-label="Collapse or expand the sidebar" />
+        {unfenced && (
+          <Badge
+            variant="outline"
+            className="tone tone-warn"
+            title="This session runs without a fence: nothing holds the agents to the paths closed in the project."
+          >
+            <ShieldOff data-icon="inline-start" aria-hidden />
+            <span className="group-data-[collapsible=icon]:sr-only">No fence</span>
+          </Badge>
+        )}
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
