@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { fenceNote, fenceRules, pathRule, pathRuleText } from './explain'
+import {
+  fenceNote,
+  fenceRules,
+  pathRule,
+  pathRuleText,
+  writeNoFenceNote,
+  writeNoFenceRules
+} from './explain'
 import type { Fence } from './rules'
 
 const fence: Fence = {
@@ -74,5 +81,17 @@ describe('the fence, in words for the agent', () => {
 
   it('names the tool in the note of the first message', () => {
     expect(fenceNote()).toContain('The tool "rules" of the server "aivengers"')
+  })
+
+  it('says that nothing holds an agent without a fence, and which paths the user asks it to leave', () => {
+    const rules = writeNoFenceRules('/Users/ann/shop', ['keys', 'notes.txt'])
+    expect(rules).toContain('runs you without a sandbox')
+    expect(rules).toContain('The project is /Users/ann/shop.')
+    expect(rules).toContain('closed these paths of the project to the agents: keys, notes.txt.')
+    expect(writeNoFenceRules('/Users/ann/shop', [])).toContain('to the agents: none.')
+    const note = writeNoFenceNote(['keys'])
+    expect(note).toContain('No sandbox of the app holds you')
+    expect(note).toContain('leave them alone: keys.')
+    expect(note).toContain('The tool "rules" of the server "aivengers"')
   })
 })

@@ -200,6 +200,7 @@ export function RoomScreen({
           agents={agents.filter((agent) => agent.presence !== 'left')}
           snapshot={snapshot}
           tab={tab}
+          unfenced={session.unfenced === true}
           onTab={showTab}
           onClose={closeSession}
           onAdd={() => setAsked({ kind: 'add' })}

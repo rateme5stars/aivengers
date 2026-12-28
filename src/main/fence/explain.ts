@@ -118,6 +118,39 @@ export function fenceRules(fence: Fence): string {
   ].join('\n')
 }
 
+/** The paths the user closed, as the agent reads them; a folder ends with "/" only when the user wrote it so. */
+function listClosedPaths(closed: string[]): string {
+  return closed.length === 0 ? 'none' : closed.join(', ')
+}
+
+/**
+ * The rules as the rules tool gives them where no fence holds the agent: the
+ * user chose it, or this system has no sandbox. Nothing is refused by the
+ * app, and the paths the user closed are only asked of the agent.
+ */
+export function writeNoFenceRules(project: string, closed: string[]): string {
+  return [
+    '# The rules of AIvengers',
+    '',
+    'AIvengers, the app you work in, runs you without a sandbox in this session: you and every command you start can read and write what the account of the user can, as in a terminal. The app refuses nothing; what is refused comes from your own CLI or from the system.',
+    '',
+    `- The project is ${project}. Keep your work inside it unless the user tells you otherwise.`,
+    `- The user closed these paths of the project to the agents: ${listClosedPaths(closed)}. Nothing stops you from reading them, and the user asks that you do not: leave them alone, and files that hold secrets such as .env files and keys, unless the user tells you to open one.`,
+    '',
+    'A path given to this tool gets the same answer: no sandbox holds it.'
+  ].join('\n')
+}
+
+/** What an agent no fence holds is told with its first message. */
+export function writeNoFenceNote(closed: string[]): string {
+  return [
+    'A note from AIvengers, the app you work in:',
+    '- No sandbox of the app holds you in this session: you run as in a terminal.',
+    `- The user closed these paths of the project to the agents, and asks that you leave them alone: ${listClosedPaths(closed)}.`,
+    `- The tool "${RULES_TOOL.name}" of the server "${RULES_TOOL.server}" says this again.`
+  ].join('\n')
+}
+
 /**
  * What an agent inside the fence is told with its first message: a write
  * that fails then makes sense to it, and it knows where to look.

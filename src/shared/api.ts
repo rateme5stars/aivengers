@@ -152,6 +152,11 @@ export interface StartRequest {
   context?: string
   /** The files every agent gets when the session starts, where they are on this computer. */
   files?: string[]
+  /**
+   * True when the user chose that no fence holds the agents of this session:
+   * each CLI then runs as it does in a terminal.
+   */
+  unfenced?: boolean
 }
 
 /**
@@ -174,6 +179,12 @@ export interface Session {
   context?: string
   /** The files every agent got when it started: their names in the session's own copy. */
   files?: string[]
+  /**
+   * The user started it without a fence: its agents run as in a terminal,
+   * and nothing holds them to the paths closed in the project. It stays so
+   * for as long as the session is kept.
+   */
+  unfenced?: true
   /** When it started, as an ISO time. */
   startedAt: string
 }

@@ -268,6 +268,38 @@ describe('ProjectScreen', () => {
       })
     })
 
+    it('starts without a fence only once the user confirmed it in the dialog', async () => {
+      const { user } = await openForm(async () => ({ session: SESSION }))
+      const box = screen.getByRole('checkbox', { name: 'Start without the fence' })
+
+      // Kept: the box stays empty.
+      await user.click(box)
+      await user.click(await screen.findByRole('button', { name: 'Keep the fence' }))
+      expect(box).not.toBeChecked()
+
+      await user.click(box)
+      await user.click(await screen.findByRole('button', { name: 'Start without it' }))
+      expect(box).toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'Start session' }))
+
+      expect(window.api.startSession).toHaveBeenCalledWith(
+        expect.objectContaining({ unfenced: true })
+      )
+    })
+
+    it('has nothing to choose where the system has no sandbox, and says so', async () => {
+      window.api = {
+        ...window.api,
+        fenceState: vi.fn().mockResolvedValue({ enforced: false, platform: 'win32' })
+      }
+      await openForm(async () => ({ session: SESSION }))
+
+      expect(
+        await screen.findByText(/This system has no sandbox that the app can use/)
+      ).toBeVisible()
+      expect(screen.queryByRole('checkbox', { name: 'Start without the fence' })).toBeNull()
+    })
+
     it('sends what only one agent is told and given, and nothing for the others', async () => {
       const { user } = await openForm(async () => ({ session: SESSION }))
       window.api.pickFiles = vi.fn().mockResolvedValue(['/Users/ann/costs.xlsx'])

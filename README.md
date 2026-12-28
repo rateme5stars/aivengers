@@ -4,7 +4,7 @@ Several agent CLIs work on one project, in one room, and you stay in charge.
 
 AIvengers is a desktop app that runs the agent CLIs you already use (Claude Code, Codex, Antigravity, Grok) side by side on the same folder. You talk to all of them or to one, they can ask each other what they are doing, and the operating system keeps them away from the files you close.
 
-![The Room: four agents read each other's notes, one leaves the session and the others take note of it](docs/images/room.png)
+![The Room: one agent asks another to confirm its part of the work, and gets its answer](docs/images/room.png)
 
 ## What it does
 
@@ -57,7 +57,7 @@ The build is not notarized. An app you build yourself opens on your own machine;
 2. Tick what the agents must not read.
 3. Choose **Free**, then add the agents you want: several of the same CLI are fine. Give each a model, an effort and a permission mode. What every agent should know goes in the shared context; what only one should know goes in its own box. Each CLI shows what is left of your plan.
 
-   ![Before the session starts: the shared context, what is left of each plan, and the agents of the session](docs/images/setup.png)
+   ![Before the session starts: the shared context, the choice to start without the fence, what is left of each plan, and the agents of the session](docs/images/setup.png)
 
 4. Start the session and write in the Room. `@all` is for every agent, `@name` for one.
 
@@ -91,13 +91,14 @@ What the fence does **not** do:
 - **It does not review what an agent writes inside the project.** Use the permission mode of each CLI, and git, for that.
 - **It does not exist on Windows, nor on a Linux that forbids `bwrap`.** There the app says that nothing holds the agents to the list.
 
+**You can start a session without the fence.** Tick "Start without the fence" in the form of a new session and confirm it: the agents then run as they do in a terminal, read and write whatever your account can, and are only told of the paths you closed and asked to leave them alone. The session shows "No fence" for as long as it lasts, and the choice cannot be changed once it has started.
+
 On Linux, a write outside what the fence allows is not always refused: under a personal folder it goes to memory and is gone when the command ends. Your files are not touched, but the agent is not told.
 
 ## Known limits
 
 - **Tested with the real CLIs on macOS only.** On Ubuntu 22.04 and 24.04 (arm64) the app runs from source, its tests pass against a fake CLI, and the fence holds a program to the list; the real CLIs, x64 and the packaged app have not been tried there. Windows is untested and has no fence.
 - **Ubuntu 24.04 forbids `bwrap` until you allow it.** AppArmor keeps a program without rights from making a user namespace. Until it is allowed (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or an AppArmor profile for `bwrap`), the app runs the agents without a fence.
-- **Without a fence, the agents have none of the app's tools.** They answer you, but cannot read the room, ask each other, or use the whiteboard. This is so on Windows and on a Linux that forbids `bwrap`.
 - **No signed download.** You run from source or build the app yourself.
 - **Codex and Grok take a permission mode only when they start.** Between two turns the app restarts the CLI for you, on the same conversation; during a turn the change is refused. Claude Code and Antigravity take it at once.
 - **The model and the effort of an agent change between turns**, not during one.

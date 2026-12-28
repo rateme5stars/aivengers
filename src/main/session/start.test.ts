@@ -43,6 +43,13 @@ describe('startSession', () => {
     })
   })
 
+  it('keeps that the user chose no fence, and nothing of it otherwise', async () => {
+    const started = await startSession({ ...REQUEST, unfenced: true }, place(['claude', 'agy']))
+    expect('session' in started && started.session.unfenced).toBe(true)
+    const fenced = await startSession({ ...REQUEST, unfenced: false }, place(['claude', 'agy']))
+    expect('session' in fenced && 'unfenced' in fenced.session).toBe(false)
+  })
+
   it('names each CLI that is gone since the form looked, once', async () => {
     expect(await startSession(REQUEST, place(['agy']))).toEqual({
       problems: ['Claude Code: the “claude” command is not installed.']
