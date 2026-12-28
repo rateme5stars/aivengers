@@ -45,6 +45,11 @@ export interface Listener {
    */
   usage: (usage: TurnUsage) => void
   /**
+   * How many tokens the conversation of the agent holds now, as its CLI says
+   * after a request to its model: the newest one stands.
+   */
+  context: (tokens: number) => void
+  /**
    * What the CLI says it runs with now, where that is not what it was last
    * given: an agent may leave a mode itself, as Claude Code leaves its plan
    * mode once the user allows it, and a CLI may run a model with another

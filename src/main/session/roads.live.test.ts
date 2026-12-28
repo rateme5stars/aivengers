@@ -82,10 +82,12 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
       const heard: Activity[] = []
       let conversation: string | undefined
       const counted: TurnUsage[] = []
+      const held: number[] = []
       const listen: Listener = {
         activity: (activity) => heard.push(activity),
         usage: (usage) => counted.push(usage),
         setting: () => {},
+        context: (tokens) => held.push(tokens),
         session: (id) => (conversation = id),
         // Nobody to ask: the turn reads a file only, which needs no permission.
         ask: async () => false
@@ -101,6 +103,9 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
         expect(heard.some((activity) => activity.kind === 'tool')).toBe(true)
         // The CLI counted the tokens of the turn: some were read, some were written.
         console.log(`${brand} counted: ${JSON.stringify(counted)}`)
+        // The CLI said how many tokens its conversation holds.
+        console.log(`${brand} holds: ${JSON.stringify(held)}`)
+        expect(held.at(-1)).toBeGreaterThan(0)
         const used = counted.reduce<TurnUsage | undefined>(
           (sum, one) => addUsage(sum, one),
           undefined
@@ -150,6 +155,7 @@ describe.skipIf(!process.env.AIVENGERS_LIVE)('the road to each CLI, for real', (
       activity: () => {},
       usage: () => {},
       setting: () => {},
+      context: () => {},
       session: (id) => (conversation = id),
       ask: async () => false
     }

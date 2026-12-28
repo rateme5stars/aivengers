@@ -296,7 +296,7 @@ describe('LiveSession', () => {
       activity: [
         { kind: 'sent', text: 'Hello' },
         { kind: 'error', text: 'It broke.' },
-        { kind: 'turn_end', ms: expect.any(Number) }
+        { kind: 'turn_end', ms: expect.any(Number), failed: true }
       ]
     })
     // It takes its next message as any agent that waits.
@@ -709,7 +709,8 @@ describe('LiveSession: what a turn used', () => {
 
     expect(session.snapshot().agents.Planner.activity.at(-1)).toMatchObject({
       kind: 'turn_end',
-      usage: { input: 10, output: 1 }
+      usage: { input: 10, output: 1 },
+      failed: true
     })
   })
 })

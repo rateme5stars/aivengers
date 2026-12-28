@@ -6,6 +6,13 @@ export interface UsedTurn {
   message: string
   /** Whether it has ended. */
   ended: boolean
+  /** Whether it ended failed: its CLI died, or its service could not be used. */
+  failed: boolean
+  /** How many tools it called, and how many of those calls failed. */
+  tools: number
+  toolsFailed: number
+  /** How many tokens the conversation of the agent held at its end, when its CLI said. */
+  context?: number
   /** How long it ran, when the app measured it. */
   ms?: number
   /** The tokens its CLI counted for it, when it counted. */
@@ -18,10 +25,16 @@ export function usedTurns(activity: Activity[]): UsedTurn[] {
   let open: UsedTurn | undefined
   for (const entry of activity) {
     if (entry.kind === 'sent') {
-      open = { message: entry.text, ended: false }
+      open = { message: entry.text, ended: false, failed: false, tools: 0, toolsFailed: 0 }
       turns.push(open)
+    } else if (entry.kind === 'tool' && open !== undefined) {
+      open.tools += 1
+    } else if (entry.kind === 'tool_done' && open !== undefined) {
+      if (entry.failed) open.toolsFailed += 1
     } else if (entry.kind === 'turn_end' && open !== undefined) {
       open.ended = true
+      open.failed = entry.failed === true
+      if (entry.context !== undefined) open.context = entry.context
       if (entry.ms !== undefined) open.ms = entry.ms
       if (entry.usage !== undefined) open.usage = entry.usage
       open = undefined
@@ -37,6 +50,11 @@ export const totalTokens = (usage: TurnUsage): number =>
 /** What several turns used together. */
 export interface UsedTotal {
   turns: number
+  /** How many of them ended failed. */
+  failed: number
+  /** How many tools they called together, and how many of those calls failed. */
+  tools: number
+  toolsFailed: number
   /** How long they ran together; only the turns the app measured. */
   ms: number
   usage: TurnUsage
@@ -47,12 +65,18 @@ export interface UsedTotal {
 export function sumTurns(turns: UsedTurn[]): UsedTotal {
   const total: UsedTotal = {
     turns: turns.length,
+    failed: 0,
+    tools: 0,
+    toolsFailed: 0,
     ms: 0,
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     uncounted: 0
   }
   for (const turn of turns) {
     total.ms += turn.ms ?? 0
+    total.tools += turn.tools
+    total.toolsFailed += turn.toolsFailed
+    if (turn.failed) total.failed += 1
     if (turn.usage === undefined) {
       if (turn.ended) total.uncounted += 1
       continue
@@ -83,3 +107,13 @@ export const formatTokens = (count: number): string => count.toLocaleString('en-
 
 /** A cost in US dollars: "$0.0038", "$1.25". */
 export const formatCost = (usd: number): string => `$${usd < 1 ? usd.toFixed(4) : usd.toFixed(2)}`
+
+/** The first line of a message, cut short. */
+export function cutFirstLine(message: string): string {
+  const line = message.split('\n').find((one) => one.trim() !== '') ?? ''
+  return line.length > 120 ? `${line.slice(0, 120)}…` : line
+}
+
+/** How many tokens the conversation of an agent holds now: what its newest turn that says it ended with. */
+export const readContext = (turns: UsedTurn[]): number | undefined =>
+  turns.findLast((turn) => turn.context !== undefined)?.context

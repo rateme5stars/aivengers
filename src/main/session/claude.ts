@@ -15,7 +15,7 @@ import { asObject, asText as textOf } from '../agents/catalog/collect'
 import { insideFence } from '../fence/machine'
 import type { Fence } from '../fence/rules'
 import type { AgentRoad, AgentToolsServer, Listener } from './agent'
-import { claudeCostSoFar, claudeUsage } from './usage'
+import { claudeContext, claudeCostSoFar, claudeUsage } from './usage'
 
 /** The first line of a text: a command can be long. */
 const firstLine = (text: string): string => text.split('\n', 1)[0].trim()
@@ -265,6 +265,8 @@ export function openClaude(
             now = { ...now, mode }
             listen.setting?.({ mode })
           }
+          const held = claudeContext(value)
+          if (held !== undefined) listen.context?.(held)
           for (const activity of claudeActivity(value)) listen.activity?.(activity)
           continue
         }

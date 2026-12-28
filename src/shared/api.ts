@@ -227,9 +227,11 @@ export type Activity =
   /**
    * The end of a turn: the agent waits for the next message. `ms` is how
    * long the turn ran, from the message to its end; `usage` the tokens its
-   * CLI counted for it, when it counted. Absent in a session kept before.
+   * CLI counted for it, when it counted; `context` how many tokens the
+   * conversation of the agent holds at this end, as its CLI says; `failed` is
+   * there when the turn ended failed. All absent in a session kept before.
    */
-  | { kind: 'turn_end'; ms?: number; usage?: TurnUsage }
+  | { kind: 'turn_end'; ms?: number; usage?: TurnUsage; context?: number; failed?: true }
 
 /** What an agent's CLI asks the user's permission for, while its turn waits. */
 export interface PermissionAsk {

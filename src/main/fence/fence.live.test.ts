@@ -72,6 +72,7 @@ describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
           activity: (activity) => heard.push(activity),
           usage: () => {},
           setting: () => {},
+          context: () => {},
           session: (id) => (conversation = id),
           // The user allows each command: only the fence holds the agent.
           ask: async (question) => {
@@ -152,6 +153,7 @@ describe.skipIf(!process.env.AIVENGERS_LIVE || sandboxTool() === undefined)(
         activity: (activity) => heard.push(activity),
         usage: () => {},
         setting: () => {},
+        context: () => {},
         session: (id) => (conversation = id),
         ask: async () => false
       }

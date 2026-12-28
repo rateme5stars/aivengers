@@ -4,7 +4,7 @@ import { asList, asObject, asText } from '../agents/catalog/collect'
 import { JsonLines, type Rpc } from '../agents/json-lines'
 import type { Fence } from '../fence/rules'
 import { NeedsNewStart, type AgentRoad, type AgentToolsServer, type Listener } from './agent'
-import { codexUsage } from './usage'
+import { codexContext, codexUsage } from './usage'
 
 // Codex is reached through its app server, `codex app-server`: JSON-RPC over
 // its standard input and output. A conversation is a thread; each message
@@ -221,6 +221,8 @@ export async function openCodex(
         // One for each request to the model: a turn is their sum.
         const usage = codexUsage(given)
         if (usage !== undefined && turn !== undefined) listen.usage?.(usage)
+        const held = codexContext(given)
+        if (held !== undefined && turn !== undefined) listen.context?.(held)
         break
       }
       case 'turn/completed': {

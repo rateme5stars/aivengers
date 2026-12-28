@@ -98,3 +98,44 @@ export function grokUsage(answer: unknown): TurnUsage | undefined {
     cacheWrite: count(usage.cacheCreationTokens)
   })
 }
+
+/**
+ * How many tokens the conversation of Claude Code holds, from a message of
+ * the agent itself: what its model read for it and what it wrote. Undefined
+ * for another message, and for one of an agent it started.
+ */
+export function claudeContext(message: unknown): number | undefined {
+  const given = asObject(message)
+  if (given.type !== 'assistant' || typeof given.parent_tool_use_id === 'string') return undefined
+  const usage = asObject(asObject(given.message).usage)
+  const held =
+    count(usage.input_tokens) +
+    count(usage.cache_read_input_tokens) +
+    count(usage.cache_creation_input_tokens) +
+    count(usage.output_tokens)
+  return held > 0 ? held : undefined
+}
+
+/** How many tokens the conversation of Codex holds, from the `last` of a `thread/tokenUsage/updated`. */
+export function codexContext(params: unknown): number | undefined {
+  const last = asObject(asObject(asObject(params).tokenUsage).last)
+  const held = count(last.totalTokens) || count(last.inputTokens) + count(last.outputTokens)
+  return held > 0 ? held : undefined
+}
+
+/**
+ * How many tokens the conversation of a CLI that speaks ACP holds, from the
+ * `params` of a `session/update`: Antigravity says it in a `usage_update`,
+ * Grok beside its `available_commands_update`, in the `_meta` of the params.
+ */
+export function acpContext(params: unknown): number | undefined {
+  const update = asObject(asObject(params).update)
+  const held =
+    update.sessionUpdate === 'usage_update'
+      ? count(update.used)
+      : update.sessionUpdate === 'available_commands_update'
+        ? count(asObject(asObject(params)._meta).totalTokens) ||
+          count(asObject(update._meta).totalTokens)
+        : 0
+  return held > 0 ? held : undefined
+}

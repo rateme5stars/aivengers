@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { addUsage, agyUsage, claudeCostSoFar, claudeUsage, codexUsage, grokUsage } from './usage'
+import {
+  acpContext,
+  addUsage,
+  agyUsage,
+  claudeContext,
+  claudeCostSoFar,
+  claudeUsage,
+  codexContext,
+  codexUsage,
+  grokUsage
+} from './usage'
 
 // Each answer is as the CLI gave it for a turn of one word, on 28 December 2026.
 
@@ -100,5 +110,51 @@ describe('the tokens a CLI counted for a turn', () => {
     expect(addUsage(part, part)).toEqual({ input: 2, output: 4, cacheRead: 6, cacheWrite: 8 })
     expect(addUsage(part, { ...part, costUsd: 0.5 }).costUsd).toBe(0.5)
     expect(addUsage({ ...part, costUsd: 0.5 }, { ...part, costUsd: 0.25 }).costUsd).toBe(0.75)
+  })
+})
+
+describe('how many tokens a conversation holds', () => {
+  it('reads it from a message of Claude Code itself, not from one of an agent it started', () => {
+    const message = {
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        usage: {
+          input_tokens: 4,
+          cache_read_input_tokens: 40_000,
+          cache_creation_input_tokens: 500,
+          output_tokens: 96
+        }
+      }
+    }
+    expect(claudeContext(message)).toBe(40_600)
+    expect(claudeContext({ ...message, parent_tool_use_id: 'toolu_1' })).toBeUndefined()
+    expect(claudeContext({ type: 'user' })).toBeUndefined()
+  })
+
+  it('reads it from the last request of Codex', () => {
+    expect(
+      codexContext({
+        tokenUsage: { last: { inputTokens: 14_000, outputTokens: 30, totalTokens: 14_030 } }
+      })
+    ).toBe(14_030)
+    expect(codexContext({ tokenUsage: { last: { inputTokens: 14_000, outputTokens: 30 } } })).toBe(
+      14_030
+    )
+    expect(codexContext({})).toBeUndefined()
+  })
+
+  it('reads it from the update of Antigravity and from the one of Grok', () => {
+    const update = (given: object, meta?: object): object => ({ update: given, _meta: meta })
+    expect(
+      acpContext(update({ sessionUpdate: 'usage_update', used: 14_664, size: 1_048_576 }))
+    ).toBe(14_664)
+    expect(acpContext(update({ sessionUpdate: 'usage_update', used: 0 }))).toBeUndefined()
+    // Grok says it beside the update, or in it.
+    const commands = { sessionUpdate: 'available_commands_update' }
+    expect(acpContext(update(commands, { totalTokens: 22_745 }))).toBe(22_745)
+    expect(acpContext(update({ ...commands, _meta: { totalTokens: 22_745 } }))).toBe(22_745)
+    expect(acpContext(update(commands, { tools: [] }))).toBeUndefined()
+    expect(acpContext(update({ sessionUpdate: 'agent_message_chunk' }))).toBeUndefined()
   })
 })

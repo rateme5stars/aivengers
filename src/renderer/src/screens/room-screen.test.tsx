@@ -397,7 +397,7 @@ describe('RoomScreen', () => {
     show()
 
     await user.click(
-      within(screen.getByRole('navigation', { name: 'Session views' })).getByRole('button', {
+      within(screen.getByRole('navigation', { name: 'Agents' })).getByRole('button', {
         name: 'Checker'
       })
     )
@@ -407,6 +407,28 @@ describe('RoomScreen', () => {
     )
 
     expect(api.sendRoomMessage).toHaveBeenLastCalledWith('free-1', ['Checker'], 'Review it.')
+  })
+
+  it('lists the agents in a section of their own, those of one CLI side by side', () => {
+    show({
+      ...session,
+      agents: [
+        agent('claude', 'First', 'Claude Code'),
+        agent('agy', 'Second', 'Antigravity'),
+        agent('claude', 'Third', 'Claude Code')
+      ]
+    })
+
+    const names = within(screen.getByRole('navigation', { name: 'Agents' }))
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+      .filter((name) => ['First', 'Second', 'Third'].includes(name ?? ''))
+    expect(names).toEqual(['First', 'Third', 'Second'])
+    expect(
+      within(screen.getByRole('navigation', { name: 'Session views' })).queryByRole('button', {
+        name: 'First'
+      })
+    ).toBeNull()
   })
 
   it('shows what one agent asked another, with who was asked', () => {
@@ -778,7 +800,7 @@ describe('RoomScreen', () => {
       })
     })
 
-    await user.click(screen.getByRole('button', { name: 'Usage' }))
+    await user.click(screen.getByRole('button', { name: 'Dashboard' }))
     const table = within(screen.getByRole('table', { name: 'Usage' }))
     const cells = (row: HTMLElement): string[] =>
       within(row)
@@ -788,7 +810,9 @@ describe('RoomScreen', () => {
     expect(cells(builder)).toEqual([
       'Builder',
       '2',
+      '0',
       '1m 05s',
+      '—',
       '1,000',
       '3,000',
       '0',
@@ -796,11 +820,25 @@ describe('RoomScreen', () => {
       '4,200',
       '$0.5000'
     ])
-    expect(cells(checker)).toEqual(['Checkerleft', '2', '5.0s', '10', '30', '40', '20', '100', '—'])
+    expect(cells(checker)).toEqual([
+      'Checkerleft',
+      '2',
+      '0',
+      '5.0s',
+      '—',
+      '10',
+      '30',
+      '40',
+      '20',
+      '100',
+      '—'
+    ])
     expect(cells(all)).toEqual([
       'All agents',
       '4',
+      '0',
       '1m 10s',
+      '—',
       '1,010',
       '3,030',
       '40',
@@ -811,11 +849,14 @@ describe('RoomScreen', () => {
     expect(screen.getByText(/1 turn has no count/)).toBeVisible()
 
     await user.click(table.getByRole('button', { name: 'Turns of Builder' }))
-    const rows = table.getAllByRole('row')
-    expect(cells(rows[2])).toEqual([
+    // The turns are in a part of their own, under the row of their agent.
+    const turn = (text: string): HTMLElement => table.getByText(text).closest('tr')!
+    expect(cells(turn('1. Build the cart.'))).toEqual([
       '1. Build the cart.',
       '',
+      '',
       '1m 05s',
+      '—',
       '1,000',
       '3,000',
       '0',
@@ -824,7 +865,19 @@ describe('RoomScreen', () => {
       '$0.5000'
     ])
     // A turn that still runs has its counts when it ends.
-    expect(cells(rows[3])).toEqual(['2. Go on.', '', '…', '…', '…', '…', '…', '…', '—'])
+    expect(cells(turn('2. Go on.'))).toEqual([
+      '2. Go on.',
+      '',
+      '',
+      '…',
+      '…',
+      '…',
+      '…',
+      '…',
+      '…',
+      '…',
+      '—'
+    ])
   })
 
   it('closes the session from the foot of the sidebar', async () => {

@@ -205,14 +205,15 @@ test('agents take a break, come, hand work over, are swapped and removed while t
       .toBe(1)
 
     // The usage counts every agent, also those that left, and each of their turns.
-    await page.getByRole('button', { name: 'Usage', exact: true }).click()
+    await page.getByRole('button', { name: 'Dashboard', exact: true }).click()
     const usage = page.getByRole('table', { name: 'Usage' })
     const used = usage.locator('tr[data-agent="Antigravity 2"]')
     await expect(used).toContainText('left')
     // Two turns of it in step 3, then the news, the handover it got and the one it wrote.
     const turns = Number(await used.getByRole('cell').nth(1).textContent())
     expect(turns).toBeGreaterThan(3)
-    await expect(used.getByRole('cell').nth(7)).toHaveText((turns * 3120).toLocaleString('en-US'))
+    // The total of its tokens, after its name, its turns, those that failed, its time, its context and the four counts.
+    await expect(used.getByRole('cell').nth(9)).toHaveText((turns * 3120).toLocaleString('en-US'))
     await usage.getByRole('button', { name: 'Turns of Antigravity 2' }).click()
     await expect(usage.getByText(/^\d+\. \[You leave the session\]/)).toBeVisible()
     await expect(usage.getByRole('row').last()).toContainText('All agents')

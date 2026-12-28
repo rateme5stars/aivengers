@@ -227,7 +227,10 @@ export class LiveSession {
   /** The agents whose turn the user stopped. */
   private readonly stopped = new Set<string>()
   /** The turn each agent is in, by its name: when it started, and the tokens its CLI counted so far. */
-  private readonly turns = new Map<string, { startedAt: number; usage?: TurnUsage }>()
+  private readonly turns = new Map<
+    string,
+    { startedAt: number; usage?: TurnUsage; context?: number }
+  >()
   /** What the agents wait for the user's permission for, by the id of each request. */
   private readonly asked = new Map<
     string,
@@ -507,7 +510,7 @@ export class LiveSession {
     if (end.outcome === 'stopped')
       this.addActivity(name, { kind: 'error', text: 'You stopped this turn.' })
     this.views[name].status = end.outcome === 'failed' ? 'failed' : 'waiting'
-    this.addActivity(name, this.endTurn(name))
+    this.addActivity(name, this.endTurn(name, end.outcome === 'failed'))
     // The CLI names another conversation than the one it was to go on with: it started anew.
     if (conversation !== undefined && this.views[name].sessionId !== conversation) {
       end = { ...end, newConversation: true }
@@ -520,14 +523,16 @@ export class LiveSession {
     return Object.keys(this.views).find((name) => this.views[name] === view) ?? ''
   }
 
-  /** The entry that ends the turn an agent is in: how long it ran, and the tokens its CLI counted. */
-  private endTurn(name: string): Extract<Activity, { kind: 'turn_end' }> {
+  /** The entry that ends the turn an agent is in: how long it ran, the tokens its CLI counted, how many its conversation holds, and whether it failed. */
+  private endTurn(name: string, failed = false): Extract<Activity, { kind: 'turn_end' }> {
     const turn = this.turns.get(name)
     this.turns.delete(name)
     return {
       kind: 'turn_end',
       ...(turn === undefined ? {} : { ms: Date.now() - turn.startedAt }),
-      ...(turn?.usage === undefined ? {} : { usage: turn.usage })
+      ...(turn?.usage === undefined ? {} : { usage: turn.usage }),
+      ...(turn?.context === undefined ? {} : { context: turn.context }),
+      ...(failed ? { failed: true as const } : {})
     }
   }
 
@@ -562,6 +567,10 @@ export class LiveSession {
           usage: (usage) => {
             const turn = this.turns.get(agent.name)
             if (turn !== undefined) turn.usage = addUsage(turn.usage, usage)
+          },
+          context: (tokens) => {
+            const turn = this.turns.get(agent.name)
+            if (turn !== undefined) turn.context = tokens
           },
           setting: (change) => {
             if (this.closed) return
