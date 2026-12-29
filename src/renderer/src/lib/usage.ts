@@ -105,9 +105,6 @@ export function formatDuration(ms: number): string {
 /** A count of tokens, with its thousands apart: "14,254". */
 export const formatTokens = (count: number): string => count.toLocaleString('en-US')
 
-/** A cost in US dollars: "$0.0038", "$1.25". */
-export const formatCost = (usd: number): string => `$${usd < 1 ? usd.toFixed(4) : usd.toFixed(2)}`
-
 /** The first line of a message, cut short. */
 export function cutFirstLine(message: string): string {
   const line = message.split('\n').find((one) => one.trim() !== '') ?? ''

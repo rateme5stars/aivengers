@@ -17,7 +17,6 @@ import {
 import { agentColor } from '@/lib/agents'
 import {
   cutFirstLine,
-  formatCost,
   formatDuration,
   formatTokens,
   readContext,
@@ -59,9 +58,6 @@ function Counts({
       <TableCell className={NUMBER}>{usage ? formatTokens(usage.output) : none}</TableCell>
       <TableCell className={cn(NUMBER, 'font-medium')}>
         {usage ? formatTokens(totalTokens(usage)) : none}
-      </TableCell>
-      <TableCell className={NUMBER}>
-        {usage?.costUsd === undefined ? NONE : formatCost(usage.costUsd)}
       </TableCell>
     </>
   )
@@ -271,7 +267,6 @@ export function UsagePanel({
             <Unit label="Cache write" unit="tokens" />
             <Unit label="Output" unit="tokens" />
             <Unit label="Total" unit="tokens" />
-            <Unit label="Cost" unit="USD" />
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -315,7 +310,7 @@ export function UsagePanel({
                 </TableRow>
                 {shown && (
                   <TableRow className="hover:bg-transparent">
-                    <TableCell colSpan={11} className="p-0">
+                    <TableCell colSpan={10} className="p-0">
                       <TurnRows turns={turns} widths={widths} />
                     </TableCell>
                   </TableRow>

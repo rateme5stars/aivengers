@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Activity } from '@shared/api'
 import {
-  formatCost,
   formatDuration,
   formatTokens,
   readContext,
@@ -94,9 +93,7 @@ describe('how the counts read', () => {
     expect(formatDuration(3_725_000)).toBe('1h 02m')
   })
 
-  it('writes tokens with their thousands apart, and a cost in dollars', () => {
+  it('writes tokens with their thousands apart', () => {
     expect(formatTokens(14254)).toBe('14,254')
-    expect(formatCost(0.00379933)).toBe('$0.0038')
-    expect(formatCost(1.254)).toBe('$1.25')
   })
 })
