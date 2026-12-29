@@ -65,7 +65,7 @@ When a CLI asks before it acts, you decide in a dialog. Rules for the whole team
 
 The Dashboard shows what the session has used so far: what is left of each plan, tokens and tool calls for each agent, and a table with every turn, also for agents that have left:
 
-![The Dashboard: tokens and tool calls by agent, the share of each CLI, and a table of turns, run time, context and cost](docs/images/dashboard.png)
+![The Dashboard: tokens and tool calls by agent, the share of each CLI, and a table of turns, run time, context and tokens](docs/images/dashboard.png)
 
 A session is kept when you close it. Opening it again goes on with the same conversation in each CLI.
 
@@ -103,7 +103,6 @@ On Linux, a write outside what the fence allows is not always refused: under a p
 - **Codex and Grok take a permission mode only when they start.** Between two turns the app restarts the CLI for you, on the same conversation; during a turn the change is refused. Claude Code and Antigravity take it at once.
 - **The model and the effort of an agent change between turns**, not during one.
 - **A CLI that stays silent is not ended for you.** Stop its turn yourself.
-- **Cost shows only for Claude Code**, the one CLI that reports it. It is the price at API rates, not what a subscription charges.
 
 ## Roadmap
 

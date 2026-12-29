@@ -817,8 +817,7 @@ describe('RoomScreen', () => {
       '3,000',
       '0',
       '200',
-      '4,200',
-      '$0.5000'
+      '4,200'
     ])
     expect(cells(checker)).toEqual([
       'Checkerleft',
@@ -830,8 +829,7 @@ describe('RoomScreen', () => {
       '30',
       '40',
       '20',
-      '100',
-      '—'
+      '100'
     ])
     expect(cells(all)).toEqual([
       'All agents',
@@ -843,8 +841,7 @@ describe('RoomScreen', () => {
       '3,030',
       '40',
       '220',
-      '4,300',
-      '$0.5000'
+      '4,300'
     ])
     expect(screen.getByText(/1 turn has no count/)).toBeVisible()
 
@@ -861,8 +858,7 @@ describe('RoomScreen', () => {
       '3,000',
       '0',
       '200',
-      '4,200',
-      '$0.5000'
+      '4,200'
     ])
     // A turn that still runs has its counts when it ends.
     expect(cells(turn('2. Go on.'))).toEqual([
@@ -875,8 +871,7 @@ describe('RoomScreen', () => {
       '…',
       '…',
       '…',
-      '…',
-      '—'
+      '…'
     ])
   })
 
